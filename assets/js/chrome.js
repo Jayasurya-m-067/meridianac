@@ -4,6 +4,7 @@
 
 import { NAV, USER, FOCUS, QUEUE, ROADMAPS } from './data.js';
 import { html, raw, icon, esc, mount, qs, on, fmtClock } from './ui.js';
+import { getCloudUser, isCloudConfigured } from './cloud.js';
 
 const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
 
@@ -30,11 +31,17 @@ export function updateFocusPill(stateName, elapsedSec = 0) {
 /* ---------------- SIDEBAR ---------------- */
 export function renderRail() {
   const rail = qs('#rail');
+  const cloudUser = getCloudUser();
+  const accountName = cloudUser?.email || USER.name;
+  const initials = cloudUser?.email
+    ? cloudUser.email.split('@')[0].slice(0, 2).toUpperCase()
+    : USER.initials;
+  const accountPlan = cloudUser ? 'Private workspace' : isCloudConfigured() ? 'Sign in to sync' : USER.plan;
   try { if (localStorage.getItem('sm-rail') === 'mini') rail.classList.add('mini'); } catch (e) { /* noop */ }
   mount(rail, html`
     <div class="brand">
       <div class="mark" aria-hidden="true">M</div>
-      <div class="nm">Meridian<small>Local study</small></div>
+      <div class="nm">Meridian<small>${cloudUser ? 'Private workspace' : isCloudConfigured() ? 'Cloud ready' : 'Local study'}</small></div>
     </div>
 
     <nav aria-label="Main">
@@ -51,8 +58,8 @@ export function renderRail() {
 
     <div class="foot">
       <div class="usermenu" role="button" tabindex="0" aria-label="Account menu">
-        <div class="av" aria-hidden="true">${USER.initials}</div>
-        <div class="who"><b>${USER.name}</b><span>${USER.plan}</span></div>
+        <div class="av" aria-hidden="true">${initials}</div>
+        <div class="who"><b>${accountName}</b><span>${accountPlan}</span></div>
       </div>
     </div>
   `);
@@ -240,15 +247,18 @@ export function wireChrome() {
   /* Account chip menu */
   on(document.body, 'click', '.usermenu', async () => {
     const store = await import('./store.js');
+    const { getCloudUser, signOut } = await import('./cloud.js');
+    const user = getCloudUser();
     const isDark = currentTheme() === 'dark';
     const dlg = dialog({
-      title: 'This browser',
-      sub: 'Local study profile · stored in browser storage',
+      title: user?.email || 'This browser',
+      sub: user ? 'Private account · cloud-synced workspace' : 'Local study profile · stored in this browser',
       body: String(html`
         <div style="display:grid;gap:var(--s2)">
           <button class="btn btn-ghost" type="button" id="acctTheme">Switch to ${isDark ? 'light' : 'dark'} theme</button>
           <button class="btn btn-ghost" type="button" id="acctBackup">Export backup (JSON)</button>
           <button class="btn btn-ghost" type="button" id="acctSettings">Open settings</button>
+          ${user ? html`<button class="btn btn-quiet" type="button" id="acctSignOut">Sign out</button>` : html`<button class="btn btn-quiet" type="button" id="acctLibrary">Account and library</button>`}
         </div>
       `),
       confirm: 'Done',
@@ -258,6 +268,8 @@ export function wireChrome() {
       const bTheme = qs('#acctTheme', el);
       const bBack = qs('#acctBackup', el);
       const bSet = qs('#acctSettings', el);
+      const bLibrary = qs('#acctLibrary', el);
+      const bSignOut = qs('#acctSignOut', el);
       if (bTheme) bTheme.addEventListener('click', () => {
         applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
         dlg.close();
@@ -269,6 +281,20 @@ export function wireChrome() {
       if (bSet) bSet.addEventListener('click', () => {
         location.hash = '#/settings';
         dlg.close();
+      });
+      if (bLibrary) bLibrary.addEventListener('click', () => {
+        location.hash = '#/library';
+        dlg.close();
+      });
+      if (bSignOut) bSignOut.addEventListener('click', async () => {
+        bSignOut.disabled = true;
+        try {
+          await signOut();
+          dlg.close();
+        } catch (error) {
+          bSignOut.disabled = false;
+          toast(error.message || 'Could not sign out', 'Account');
+        }
       });
     });
   });

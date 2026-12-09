@@ -15,6 +15,8 @@ import {
   getAskKeyStatus,
   verifyAndSaveAskKey,
   clearAskKey,
+  hasCloudWorkspace,
+  getCloudSyncError,
 } from '../store.js';
 
 function rowHTML(row, gi, ri, saved) {
@@ -61,19 +63,22 @@ function rowHTML(row, gi, ri, saved) {
 export function render(root) {
   const saved = getSettingsState();
   const isLocal = hasLocalServer();
+  const isCloud = hasCloudWorkspace();
   const askKey = getAskKeyStatus();
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+  const groups = SETTINGS.map((group, index) => ({ group, index }))
+    .filter(({ group }) => !isCloud || group.id === 'prefs');
 
   root.innerHTML = String(html`
     <div class="page">
       ${pagehead(
         'Settings',
-        'Directories, thresholds and rules. Changes save automatically.',
+        isCloud ? 'Account preferences and study rules. Changes sync to your private workspace.' : 'Directories, thresholds and rules. Changes save automatically.',
         html`${btn('Save all', { rank: 'primary', data: 'data-save-all' })}`
       )}
 
       <div class="settings">
-        ${SETTINGS.map((g, gi) => html`
+        ${groups.map(({ group: g, index: gi }) => html`
           <section class="setgroup">
             <div class="gh">
               <h2>${g.title}</h2>
@@ -91,17 +96,17 @@ export function render(root) {
 
         <section class="setgroup">
           <div class="gh"><h2>Data &amp; Backup</h2></div>
-          <p class="gd">
-            Meridian 2.0 · local-first. ${isLocal ? 'Synced to study-data.json on this machine.' : 'All study data lives in this browser (localStorage); nothing is uploaded.'}
-          </p>
+          <p class="gd">${isCloud
+            ? `Study progress syncs to your private Supabase workspace. Videos and documents remain in private cloud storage.${getCloudSyncError() ? ` Sync issue: ${getCloudSyncError()}` : ''}`
+            : `Meridian 2.0 · local-first. ${isLocal ? 'Synced to study-data.json on this machine.' : 'All study data lives in this browser (localStorage); nothing is uploaded.'}`}</p>
           <div class="setrow">
             <div class="lab">
               <b>Data location</b>
-              <span>Where progress, tasks, notes, and revision cards live.</span>
+              <span>${isCloud ? 'Your account-owned study state and private media library.' : 'Where progress, tasks, notes, and revision cards live.'}</span>
             </div>
             <div class="ctl">
               <div class="pathfield" style="max-width:360px">
-                <div class="inp">${isLocal ? 'study-data.json (local)' : 'This browser (localStorage)'}</div>
+                <div class="inp">${isCloud ? 'Private Supabase workspace' : isLocal ? 'study-data.json (local)' : 'This browser (localStorage)'}</div>
                 <button class="btn btn-ghost btn-sm" type="button" data-backup-now>Backup now</button>
                 <button class="btn btn-ghost btn-sm" type="button" data-restore-backup>Restore backup</button>
               </div>

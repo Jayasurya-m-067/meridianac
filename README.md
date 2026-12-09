@@ -48,13 +48,14 @@ them with no loader.
 endpoints: read state, merge state, stream media with byte-range support, re-scan, backup, and
 a Windows focus guard. No Flask, no FastAPI, no dependencies at all.
 
-**Band 03 — Render (browser, vanilla ES modules).** A hash router lazy-imports eleven screen
-modules. `store.js` owns state and persistence. This is the only band that ships to the web.
+**Band 03 — Render (browser, vanilla ES modules).** A hash router lazy-imports the screen
+modules. `store.js` owns study state and persistence; optional Supabase modules provide
+account authentication, private media storage and per-account cloud state.
 
 > **Hosted mode.** Bands 01 and 02 are absent. The same band-03 bundle is served statically
-> from Cloudflare Workers, Vercel or GitHub Pages. `/api/state` and `/media` return 404,
-> `store.js` falls back to `localStorage`, and the app runs read-only against the last synced
-> state. That is exactly what the [live demo](https://meridianac.meridianhub.workers.dev/) is.
+> from Cloudflare Workers, Vercel or GitHub Pages. Without Supabase configuration it runs
+> locally in the browser as a demo. Configure Supabase to enable account workspaces and private
+> uploads. The [live demo](https://meridianac.meridianhub.workers.dev/) is the unconfigured mode.
 
 ---
 
@@ -77,14 +78,15 @@ they are three views of the same two dictionaries.
 
 ## State model
 
-The whole application is one JSON object, `study-data.json`, written atomically
-(`tmp` → `replace`) so a crash mid-write cannot corrupt it.
+In local mode, the application is one JSON object, `study-data.json`, written atomically
+(`tmp` → `replace`) so a crash mid-write cannot corrupt it. In cloud mode, each account's
+study state is stored in its own row and uploaded files live in private object storage.
 
 ![State model](docs/state-model.png)
 
-Nine keys, all merged on load rather than overwritten: a key present on the server wins, a key
-that exists only in `localStorage` is kept. That is what lets the app survive both a cleared
-browser and a fresh clone of the repo.
+Local mode merges its nine state keys on load rather than overwriting them: a key present on
+the server wins, and a key that exists only in `localStorage` is kept. Cloud workspaces use
+account-scoped local caches and Supabase row-level security to prevent cross-account access.
 
 ---
 
@@ -108,7 +110,8 @@ only thing that changes is what sits underneath.
 | **Analytics** | Trend, 12-week heatmap, per-track coverage |
 | **Calendar** | Month grid with study / task / revision markers, day ledger |
 | **Reports** | Date range, per-day rows, CSV export |
-| **Settings** | Media roots, completion threshold, playback rate, backup |
+| **My Library** | Private account, folder uploads, cloud video playback and documents |
+| **Settings** | Study preferences, completion threshold, and backup |
 
 ---
 
@@ -176,6 +179,29 @@ The repo is already static-hostable. Push it and point any static host at the ro
 - **GitHub Pages** — `.nojekyll` is included so `assets/` is served as-is
 
 `update_website.bat` does the whole loop on Windows: re-scan → regenerate cards → commit → push.
+
+### Enable private accounts and cloud storage
+
+The static site remains a local demo until Supabase is configured. Create a Supabase project
+and apply `supabase/migrations/20261209130000_user_workspaces.sql` in its SQL editor. The
+migration creates the **private** `meridian-media` bucket and account-isolated database
+tables. Configure the bucket's file-size limit within your Supabase plan's upload limit; the
+database migration enforces per-account ownership and the 12 GiB aggregate quota.
+
+Add the project URL and its public publishable (or legacy anon) key to
+`assets/js/cloud-config.js` before deployment:
+
+```js
+export const SUPABASE_URL = 'https://your-project.supabase.co';
+export const SUPABASE_ANON_KEY = 'your-public-publishable-key';
+export const SUPABASE_STORAGE_ENDPOINT = '';
+```
+
+Never put a service-role key in the site. Keep Row Level Security enabled, configure the
+Supabase Auth site's URL and allowed redirect URLs for the deployed domain, and enable email
+confirmation if required. Large files use chunked TUS uploads; interrupted uploads can be
+retried, but the same file must be selected again after a page reload. Study state is synced
+per account; account media stays in private Storage and is not included in JSON backups.
 
 ---
 

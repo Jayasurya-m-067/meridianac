@@ -2,17 +2,155 @@
    store.js — local-first persistence + media playback helpers
    ============================================================ */
 
-import { QUEUE, ROADMAPS, REVISION, NOTES, START_DATE } from './data.js';
-import { html, pill, qs } from './ui.js';
-import { dialog, toast } from './chrome.js';
+import { QUEUE, RESOURCES, ROADMAPS, REVISION, NOTES, START_DATE } from './data.js';
+import { html, pill, qs, raw } from './ui.js';
+import { dialog, toast, updateNavCounts } from './chrome.js';
+import {
+  createMediaUrl,
+  getCloudUser,
+  listUserMedia,
+  loadWorkspace,
+  saveWorkspace,
+} from './cloud.js';
 
 const LS_KEY = 'sm-state-v1';
 let localDirHandle = null;
 const blobUrlCache = new Map();
 let serverAvailable = false;
+let cloudWorkspaceActive = false;
+let cloudUserId = null;
+let cloudMediaItems = [];
+let cloudMediaByPath = new Map();
+let cloudSyncError = '';
+let cloudSaveQueue = Promise.resolve();
+
+function storageKey() {
+  return cloudUserId ? `${LS_KEY}:${cloudUserId}` : LS_KEY;
+}
+
+function notifyCloudSyncError(error) {
+  cloudSyncError = error?.message || String(error);
+  console.error('Cloud workspace sync failed:', error);
+  window.dispatchEvent(new CustomEvent('meridian:sync-status', {
+    detail: { error: cloudSyncError },
+  }));
+}
+
+function stateSnapshot() {
+  return {
+    progress: state.progress,
+    tasks: state.tasks,
+    dailyLog: state.dailyLog,
+    focusLog: state.focusLog,
+    focusSessions: state.focusSessions,
+    revision: state.revision,
+    notes: state.notes,
+    settings: state.settings,
+    clips: state.clips,
+    roadmaps: state.roadmaps,
+  };
+}
+
+function applyStoredState(source, { merge = false } = {}) {
+  if (!source || typeof source !== 'object') return;
+  for (const key of ['progress', 'tasks', 'dailyLog', 'focusLog', 'revision', 'settings', 'clips']) {
+    if (source[key] && typeof source[key] === 'object') state[key] = source[key];
+    else if (!merge) {
+      state[key] = key === 'revision'
+        ? { cards: null, history: [], right: 0, total: 0 }
+        : key === 'settings' ? { threshold: 90, switches: {} } : {};
+    }
+  }
+  if (Array.isArray(source.focusSessions)) state.focusSessions = source.focusSessions;
+  else if (!merge) state.focusSessions = [];
+  if (Array.isArray(source.notes)) state.notes = source.notes;
+  else if (!merge) state.notes = [];
+  if (Array.isArray(source.roadmaps)) state.roadmaps = source.roadmaps;
+  else if (!merge) state.roadmaps = null;
+}
+
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  return `${String(Math.floor(total / 3600)).padStart(2, '0')}:${String(Math.floor((total % 3600) / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function inferTrack(folderPath) {
+  const root = String(folderPath || '').split('/')[0].toLowerCase();
+  if (root.includes('data-analyst') || root === 'da') return 'DA';
+  if (root.includes('machine-learning') || root === 'ml') return 'ML';
+  return 'PR';
+}
+
+function replaceCloudLibrary(items) {
+  cloudMediaItems = items;
+  cloudMediaByPath = new Map(items.map((item) => [item.storage_path, item]));
+  const videos = items.filter((item) => item.kind === 'video').map((item, index) => {
+    const duration = Number(item.duration_seconds) || 0;
+    const saved = state.progress[item.storage_path] || {};
+    const title = item.name.replace(/\.[^.]+$/, '');
+    return {
+      id: index + 1,
+      track: inferTrack(item.folder_path),
+      roadmap: 'My Library',
+      folder: item.folder_path || 'My Library',
+      n: String(index + 1).padStart(2, '0'),
+      t: title,
+      durSec: duration,
+      dur: formatDuration(duration),
+      watchSec: Number(saved.watchSec) || 0,
+      watch: fmtHMS(saved.watchSec || 0),
+      cov: Number(saved.cov) || 0,
+      file: 'ok',
+      st: saved.st || 'incomplete',
+      dateStart: null,
+      dateEnd: null,
+      relPath: item.storage_path,
+    };
+  });
+  const resources = items.filter((item) => item.kind !== 'video').map((item, index) => ({
+    id: index + 1,
+    track: inferTrack(item.folder_path),
+    folder: item.folder_path || 'My Library',
+    name: item.name,
+    ext: item.name.includes('.') ? item.name.split('.').pop().toUpperCase() : 'FILE',
+    sizeKB: Number(item.size_bytes) / 1024,
+    relPath: item.storage_path,
+  }));
+  QUEUE.splice(0, QUEUE.length, ...videos);
+  RESOURCES.splice(0, RESOURCES.length, ...resources);
+  hydrateVideos();
+  updateNavCounts({
+    queue: videos.length,
+    notes: state.notes?.length || 0,
+    revision: state.revision.cards?.length || 0,
+  });
+}
 
 export function hasLocalServer() {
   return serverAvailable;
+}
+
+export function hasCloudWorkspace() {
+  return cloudWorkspaceActive;
+}
+
+export function getCloudMediaItems() {
+  return cloudMediaItems;
+}
+
+export function replaceUserMedia(items) {
+  replaceCloudLibrary(items);
+}
+
+export function forgetUserMediaState(storagePath) {
+  delete state.progress[storagePath];
+  delete state.clips[storagePath];
+  if (Array.isArray(state.notes)) state.notes = state.notes.filter((note) => note.relPath !== storagePath);
+  scheduleServerSave();
+}
+
+export function getCloudSyncError() {
+  return cloudSyncError;
 }
 
 export function hasGrantedFolder() {
@@ -30,6 +168,9 @@ export async function pickLocalMediaFolder() {
 
 export async function resolveMediaUrl(relPath) {
   if (!relPath) return '';
+  if (cloudWorkspaceActive && cloudMediaByPath.has(relPath)) {
+    return createMediaUrl(relPath);
+  }
   if (localDirHandle) {
     if (blobUrlCache.has(relPath)) return blobUrlCache.get(relPath);
     try {
@@ -148,38 +289,73 @@ function syncRoadmaps() {
 
 function persistLocal() {
   try {
-    localStorage.setItem(LS_KEY, JSON.stringify(state));
-  } catch (e) { /* ignore quota */ }
+    localStorage.setItem(storageKey(), JSON.stringify(stateSnapshot()));
+  } catch (e) { console.error('Could not cache workspace state:', e); }
 }
 
 function scheduleServerSave() {
   persistLocal();
   clearTimeout(saveTimer);
+  if (cloudWorkspaceActive) {
+    saveTimer = setTimeout(() => {
+      const snapshot = JSON.parse(JSON.stringify(stateSnapshot()));
+      const userId = cloudUserId;
+      cloudSaveQueue = cloudSaveQueue.catch(() => {}).then(() => saveWorkspace(snapshot, userId));
+      cloudSaveQueue.then(() => {
+        cloudSyncError = '';
+        window.dispatchEvent(new CustomEvent('meridian:sync-status', { detail: { error: '' } }));
+      }).catch(notifyCloudSyncError);
+    }, 500);
+    return;
+  }
+  if (!serverAvailable) return;
   saveTimer = setTimeout(() => {
     fetch('/api/state', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(state),
-    }).catch(() => { /* static mode fallback */ });
+      body: JSON.stringify(stateSnapshot()),
+    }).catch((error) => console.error('Could not save local server state:', error));
   }, 300);
 }
 
 export async function initStore() {
+  const user = getCloudUser();
+  if (user) {
+    cloudUserId = user.id;
+    cloudWorkspaceActive = true;
+    serverAvailable = false;
+    applyStoredState({}, { merge: false });
+    try {
+      const cached = localStorage.getItem(storageKey());
+      if (cached) applyStoredState(JSON.parse(cached), { merge: true });
+    } catch (error) {
+      console.error('Could not read the account workspace cache:', error);
+    }
+    try {
+      const remote = await loadWorkspace();
+      if (remote) applyStoredState(remote);
+      else applyStoredState({}, { merge: false });
+      replaceCloudLibrary(await listUserMedia());
+      persistLocal();
+      cloudSyncError = '';
+      return true;
+    } catch (error) {
+      notifyCloudSyncError(error);
+      replaceCloudLibrary([]);
+      return false;
+    }
+  }
+
+  cloudWorkspaceActive = false;
+  cloudUserId = null;
+  cloudMediaItems = [];
+  cloudMediaByPath.clear();
   try {
     const raw = localStorage.getItem(LS_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed.progress) state.progress = parsed.progress;
-      if (parsed.tasks) state.tasks = parsed.tasks;
-      if (parsed.dailyLog) state.dailyLog = parsed.dailyLog;
-      if (parsed.focusLog) state.focusLog = parsed.focusLog;
-      if (Array.isArray(parsed.focusSessions)) state.focusSessions = parsed.focusSessions;
-      if (parsed.revision) state.revision = parsed.revision;
-      if (Array.isArray(parsed.notes)) state.notes = parsed.notes;
-      if (parsed.settings) state.settings = parsed.settings;
-      if (parsed.clips) state.clips = parsed.clips;
+      applyStoredState(JSON.parse(raw), { merge: true });
     }
-  } catch (e) { /* ignore */ }
+  } catch (error) { console.error('Could not read local workspace state:', error); }
 
   try {
     const ctrl = new AbortController();
@@ -189,20 +365,12 @@ export async function initStore() {
     if (res.ok && (res.headers.get('content-type') || '').includes('json')) {
       serverAvailable = true;
       const srv = await res.json();
-      if (srv.progress && Object.keys(srv.progress).length) state.progress = srv.progress;
-      if (srv.tasks && Object.keys(srv.tasks).length) state.tasks = srv.tasks;
-      if (srv.dailyLog && Object.keys(srv.dailyLog).length) state.dailyLog = srv.dailyLog;
-      if (srv.focusLog && Object.keys(srv.focusLog).length) state.focusLog = srv.focusLog;
-      if (Array.isArray(srv.focusSessions) && srv.focusSessions.length) state.focusSessions = srv.focusSessions;
-      if (srv.revision && (srv.revision.total || srv.revision.cards)) state.revision = srv.revision;
-      if (Array.isArray(srv.notes) && srv.notes.length) state.notes = srv.notes;
-      if (srv.settings && Object.keys(srv.settings).length) state.settings = srv.settings;
-      if (srv.clips && Object.keys(srv.clips).length) state.clips = srv.clips;
+      applyStoredState(srv, { merge: true });
       persistLocal();
       hydrateVideos();
       return true;
     }
-  } catch (e) { /* static mode */ }
+  } catch (error) { console.error('Local state service unavailable:', error); }
 
   hydrateVideos();
   const nc = document.querySelector('[data-nav="notes"] .cnt');
@@ -212,9 +380,13 @@ export async function initStore() {
 
 const ASK_KEY_LS = 'meridian_ask_key_v1';
 
+function askKeyStorageKey() {
+  return cloudUserId ? `${ASK_KEY_LS}:${cloudUserId}` : ASK_KEY_LS;
+}
+
 export function getAskKeyStatus() {
   try {
-    const raw = localStorage.getItem(ASK_KEY_LS);
+    const raw = localStorage.getItem(askKeyStorageKey());
     if (!raw) return { hasKey: false, valid: false, model: '', masked: '' };
     const parsed = JSON.parse(raw);
     const k = String(parsed.key || '').trim();
@@ -232,7 +404,7 @@ export function getAskKeyStatus() {
 
 export function getAskKeySecret() {
   try {
-    const parsed = JSON.parse(localStorage.getItem(ASK_KEY_LS) || '{}');
+    const parsed = JSON.parse(localStorage.getItem(askKeyStorageKey()) || '{}');
     return parsed.valid && parsed.key ? String(parsed.key).trim() : '';
   } catch (e) {
     return '';
@@ -265,7 +437,7 @@ export async function verifyAndSaveAskKey(rawKey) {
       });
       clearTimeout(tid);
       if (res.ok) {
-        localStorage.setItem(ASK_KEY_LS, JSON.stringify({
+        localStorage.setItem(askKeyStorageKey(), JSON.stringify({
           key,
           valid: true,
           model,
@@ -286,7 +458,7 @@ export async function verifyAndSaveAskKey(rawKey) {
 }
 
 export function clearAskKey() {
-  try { localStorage.removeItem(ASK_KEY_LS); } catch (e) { /* ignore */ }
+  try { localStorage.removeItem(askKeyStorageKey()); } catch (e) { console.error('Could not clear the API key:', e); }
 }
 
 export function getTasksForDate(dateStr) {
@@ -389,6 +561,10 @@ export function getHeatmap84() {
 
 export function getRoadmaps() {
   if (!Array.isArray(state.roadmaps)) {
+    if (cloudWorkspaceActive) {
+      state.roadmaps = [];
+      return state.roadmaps;
+    }
     state.roadmaps = ROADMAPS.map((r) => ({
       ...r,
       phases: r.phases.map((p) => ({ ...p, topics: [...p.topics] })),
@@ -434,7 +610,11 @@ export function promptRestoreBackup() {
           for (const k of ['progress', 'tasks', 'dailyLog', 'focusLog', 'focusSessions', 'revision', 'notes', 'settings', 'clips', 'roadmaps']) {
             if (k in parsed) state[k] = parsed[k];
           }
-          persistLocal();
+          if (cloudWorkspaceActive) {
+            scheduleServerSave();
+          } else {
+            persistLocal();
+          }
           if (serverAvailable) {
             fetch('/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) }).catch(() => {});
           }
@@ -451,8 +631,8 @@ export function promptRestoreBackup() {
 
 export function getRevisionState() {
   if (!Array.isArray(state.revision.cards)) {
-    state.revision.cards = REVISION.cards.map((c) => ({ ...c }));
-  } else {
+    state.revision.cards = cloudWorkspaceActive ? [] : REVISION.cards.map((c) => ({ ...c }));
+  } else if (!cloudWorkspaceActive) {
     const existingIds = new Set(state.revision.cards.map((c) => c.id));
     for (const c of REVISION.cards) {
       if (!existingIds.has(c.id)) {
@@ -469,8 +649,8 @@ export function saveRevisionState() {
 
 export function getNotes() {
   if (!Array.isArray(state.notes)) {
-    state.notes = NOTES.map((n) => ({ ...n }));
-  } else {
+    state.notes = cloudWorkspaceActive ? [] : NOTES.map((n) => ({ ...n }));
+  } else if (!cloudWorkspaceActive) {
     const existingIds = new Set(state.notes.map((n) => n.id));
     for (const n of NOTES) {
       if (!existingIds.has(n.id)) {
@@ -577,6 +757,7 @@ export function extractCardsFromText(text, source) {
 export function openVideoPlayer(video, { onProgress, onAddToPlan, seekSec } = {}) {
   if (!video) return;
   const mediaUrl = getMediaUrl(video.relPath);
+  const sourceAttr = cloudWorkspaceActive ? raw('') : raw(`src="${mediaUrl}"`);
   let lastSavedTime = video.watchSec || 0;
   const clips = getVideoClips(video.relPath);
 
@@ -587,7 +768,7 @@ export function openVideoPlayer(video, { onProgress, onAddToPlan, seekSec } = {}
       <div class="formrow">
         <video id="smPlayer" controls preload="metadata"
                style="width:100%;max-height:340px;border-radius:var(--r-sm);background:#000"
-               src="${mediaUrl}">
+               ${sourceAttr}>
           Your browser does not support HTML5 video.
         </video>
       </div>
@@ -642,9 +823,13 @@ export function openVideoPlayer(video, { onProgress, onAddToPlan, seekSec } = {}
   // Wire video element events after dialog mounts
   requestAnimationFrame(async () => {
     const vidEl = qs('#smPlayer');
-    if (vidEl && (localDirHandle || state.settings?.mediaBaseUrl)) {
-      const resolved = await resolveMediaUrl(video.relPath);
-      if (resolved && vidEl.getAttribute('src') !== resolved) vidEl.src = resolved;
+    if (vidEl && (localDirHandle || state.settings?.mediaBaseUrl || cloudMediaByPath.has(video.relPath))) {
+      try {
+        const resolved = await resolveMediaUrl(video.relPath);
+        if (resolved && vidEl.getAttribute('src') !== resolved) vidEl.src = resolved;
+      } catch (error) {
+        toast(`Could not open private video: ${error.message}`, 'Library');
+      }
     }
     const covBar = qs('#smCovBar');
     const covVal = qs('#smCovVal');
@@ -669,7 +854,7 @@ export function openVideoPlayer(video, { onProgress, onAddToPlan, seekSec } = {}
       if (vidEl.textTracks && vidEl.textTracks[0]) vidEl.textTracks[0].mode = 'showing';
     };
 
-    if (transBtn && video.relPath) {
+    if (transBtn && video.relPath && !cloudWorkspaceActive) {
       const subUrl = `/api/subtitle?rel=${encodeURIComponent(video.relPath)}`;
       fetch(subUrl).then((r) => {
         if (r.ok) {

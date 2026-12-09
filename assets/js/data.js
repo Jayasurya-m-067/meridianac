@@ -15,6 +15,7 @@ export const NAV = [
       { id: 'queue', label: 'Study Queue', icon: 'list', count: String(GENERATED_VIDEOS.length) },
       { id: 'roadmaps', label: 'Roadmaps', icon: 'tree' },
       { id: 'board', label: 'Board', icon: 'layers' },
+      { id: 'library', label: 'My Library', icon: 'book' },
     ],
   },
   {
