@@ -266,13 +266,13 @@ export async function render(root) {
   } catch (e) { /* static host */ }
   state.status = status;
 
-  const hasTranscripts = state.lessons.some((l) => /^@\d{1,2}:\d{2}/m.test(l.body || ''));
+  const hasTranscripts = (status.chunks > 0) || state.lessons.some((l) => /^@\d{1,2}:\d{2}/m.test(l.body || ''));
 
   root.innerHTML = String(html`
     <div class="page">
       ${pagehead(
         'Ask',
-        'Answers drawn only from your lessons and notes. Every claim carries a lesson and a timestamp.',
+        'Answers grounded in your lessons and notes, plus Data Analytics & Machine Learning help.',
         html`
           <div class="seg" role="group" aria-label="Mode">
             <button type="button" data-mode="ask" aria-pressed="${String(state.mode === 'ask')}">Ask</button>
@@ -284,14 +284,12 @@ export async function render(root) {
 
       ${!status.configured ? html`
         <div class="ask-note warn">
-          <div class="an-h">${icon('gear', 14)}<b>No model key on the server</b></div>
-          <p>Retrieval works and will show you the exact passages, but answers need a key.
-             Set <code>MERIDIAN_LLM_KEY</code> in the server environment — it is read server-side only
-             and never sent to the browser.</p>
+          <div class="an-h">${icon('gear', 14)}<b>Ask AI requires the local Meridian server</b></div>
+          <p>Start <code>python server.py 8099</code> locally with <code>MERIDIAN_LLM_KEY</code> set. Static hosting has no server-side API access.</p>
         </div>
       ` : ''}
 
-      ${!hasTranscripts ? html`
+      ${status.configured && !hasTranscripts ? html`
         <div class="ask-note">
           <div class="an-h">${icon('video', 14)}<b>No timestamped transcripts yet</b></div>
           <p>Citations point at a lesson and a second, so the agent needs transcripts.

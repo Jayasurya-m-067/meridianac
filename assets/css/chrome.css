@@ -333,6 +333,23 @@
 .rail.mini .navi.on::before { left: -4px; }
 .rail.mini .usermenu { justify-content: center; }
 
+.rail-tip {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  padding: 6px 14px;
+  border-radius: var(--r-full);
+  background: var(--ink);
+  color: var(--paper);
+  font-size: var(--t-sm);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .2);
+  transform: translateY(-50%);
+}
+.rail-tip[hidden] { display: none; }
+
 @media (max-width: 1080px) {
   .rail { width: var(--rail-mini); padding-inline: var(--s1); }
   .rail .brand .nm,

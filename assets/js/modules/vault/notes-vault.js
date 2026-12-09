@@ -143,7 +143,7 @@ export async function render(root) {
   root.innerHTML = String(html`
     <div class="page">
       ${pagehead(
-        'Notes',
+        'Vault',
         'Plain Markdown files in a vault folder. [[Wikilinks]] between notes and lessons, backlinks computed live, exportable as a zip.',
         html`
           <button class="btn btn-ghost" type="button" data-daily>${icon('calendar', 14)}<span>Today</span></button>

@@ -56,6 +56,35 @@ export function renderRail() {
       </div>
     </div>
   `);
+
+  let tip = qs('#railTip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.id = 'railTip';
+    tip.className = 'rail-tip';
+    tip.setAttribute('role', 'tooltip');
+    tip.hidden = true;
+    document.body.appendChild(tip);
+  }
+  const showTip = (el) => {
+    const isMini = rail.classList.contains('mini') || (window.innerWidth <= 1080 && window.innerWidth > 760);
+    if (!isMini) { tip.hidden = true; return; }
+    const lbl = el.querySelector('.lbl');
+    if (!lbl) return;
+    const r = el.getBoundingClientRect();
+    tip.textContent = lbl.textContent.trim();
+    tip.style.left = `${Math.round(r.right + 10)}px`;
+    tip.style.top = `${Math.round(r.top + r.height / 2)}px`;
+    tip.hidden = false;
+  };
+  const hideTip = () => { tip.hidden = true; };
+  on(rail, 'mouseover', '.navi', (e, el) => showTip(el));
+  on(rail, 'focusin', '.navi', (e, el) => showTip(el));
+  on(rail, 'mouseout', '.navi', (e, el) => {
+    if (!el.contains(e.relatedTarget)) hideTip();
+  });
+  on(rail, 'focusout', '.navi', hideTip);
+  on(rail, 'click', '.navi', hideTip);
 }
 
 /* ---------------- TOPBAR ---------------- */
