@@ -21,6 +21,7 @@ const ROUTES = {
   /* --- Meridian modules --- */
   board:     { mod: () => import('./modules/board/board.js'),      crumb: ['Board'], title: 'Board' },
   ask:       { mod: () => import('./modules/ask/ask-screen.js'),   crumb: ['Ask'],   title: 'Ask' },
+  library:   { mod: () => import('./screens/library.js'),           crumb: ['My Library'], title: 'My Library' },
 };
 
 const DEFAULT = 'overview';

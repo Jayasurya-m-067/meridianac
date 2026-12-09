@@ -5,17 +5,22 @@
 import { initTheme, renderRail, renderTopbar, wireChrome } from './chrome.js';
 import { startRouter } from './router.js';
 import { initStore } from './store.js';
+import { initializeCloud } from './cloud.js';
 
-function boot() {
+async function boot() {
   initTheme();
+  try {
+    await initializeCloud();
+  } catch (error) {
+    console.error('Cloud initialization failed:', error);
+  }
   renderRail();
   renderTopbar(['Overview']);
   wireChrome();
-  const syncPromise = initStore();
+  const changed = await initStore();
   startRouter();
-  syncPromise.then((changed) => {
-    if (changed) window.dispatchEvent(new HashChangeEvent('hashchange'));
-  }).catch(() => {});
+  if (changed) window.dispatchEvent(new HashChangeEvent('hashchange'));
+  window.addEventListener('meridian:auth-change', () => location.reload());
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
