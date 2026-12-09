@@ -5,7 +5,7 @@
 import { initTheme, renderRail, renderTopbar, wireChrome } from './chrome.js';
 import { startRouter } from './router.js';
 import { initStore } from './store.js';
-import { initializeCloud } from './cloud.js';
+import { getCloudUser, initializeCloud } from './cloud.js';
 
 async function boot() {
   initTheme();
@@ -18,6 +18,7 @@ async function boot() {
   renderTopbar(['Overview']);
   wireChrome();
   const changed = await initStore();
+  if (getCloudUser() && !location.hash) location.replace('#/library');
   startRouter();
   if (changed) window.dispatchEvent(new HashChangeEvent('hashchange'));
   window.addEventListener('meridian:auth-change', () => location.reload());
