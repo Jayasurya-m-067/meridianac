@@ -12,7 +12,7 @@
 import { html, raw, icon, pagehead, btn, empty, on, qs, qsa } from '../../ui.js';
 import { toast, dialog } from '../../chrome.js';
 import { QUEUE } from '../../data.js';
-import { openVideoPlayer } from '../../store.js';
+import { openVideoPlayer, getAskKeyStatus, getAskKeySecret } from '../../store.js';
 import { renderMarkdown } from '../vault/markdown.js';
 import { listNotes, readNote, saveNote, currentMode, detectMode } from '../vault/vault-client.js';
 
@@ -254,20 +254,10 @@ function guideHTML() {
 /* ---------------- screen ---------------- */
 
 export async function render(root) {
-  await detectMode();
-  state.lessons = await listNotes('lessons');
-
+  const browserKey = getAskKeyStatus();
   let status = { configured: false, chunks: 0, lessons: state.lessons.length };
-  try {
-    const res = await fetch('/api/ask/status');
-    if (res.ok && (res.headers.get('content-type') || '').includes('json')) {
-      status = await res.json();
-    }
-  } catch (e) { /* static host */ }
-  state.status = status;
 
-  const hasTranscripts = (status.chunks > 0) || state.lessons.some((l) => /^@\d{1,2}:\d{2}/m.test(l.body || ''));
-
+  // Render shell immediately so the page is never blank while checking status
   root.innerHTML = String(html`
     <div class="page">
       ${pagehead(
@@ -281,29 +271,130 @@ export async function render(root) {
           </div>
         `
       )}
+      <div id="askBanner"></div>
+      <div id="askStage"></div>
+    </div>
+  `);
 
-      ${!status.configured ? html`
+  const bannerEl = qs('#askBanner');
+  const stage = qs('#askStage');
+
+  // Paint immediately if we already have lessons/key cached
+  const canUseNow = () => !!(state.status?.configured || getAskKeyStatus().valid);
+  const paintBanner = () => {
+    const keyOk = getAskKeyStatus().valid;
+    const srvOk = !!status.configured;
+    const hasTranscripts = (status.chunks > 0) || state.lessons.some((l) => /^@\d{1,2}:\d{2}/m.test(l.body || ''));
+    if (!srvOk && !keyOk) {
+      bannerEl.innerHTML = String(html`
         <div class="ask-note warn">
-          <div class="an-h">${icon('gear', 14)}<b>Ask AI requires the local Meridian server</b></div>
-          <p>Start <code>python server.py 8099</code> locally with <code>MERIDIAN_LLM_KEY</code> set. Static hosting has no server-side API access.</p>
+          <div class="an-h">${icon('gear', 14)}<b>API key required to use Ask</b></div>
+          <p>Paste and verify your Gemini API key in Settings. Your key stays masked in this browser and is never visible to others.</p>
+          <p style="margin-top:var(--s2)"><button type="button" class="btn btn-primary btn-sm" data-open-settings>Open Settings</button></p>
         </div>
-      ` : ''}
-
-      ${status.configured && !hasTranscripts ? html`
+      `);
+    } else if (srvOk && !hasTranscripts) {
+      bannerEl.innerHTML = String(html`
         <div class="ask-note">
           <div class="an-h">${icon('video', 14)}<b>No timestamped transcripts yet</b></div>
           <p>Citations point at a lesson and a second, so the agent needs transcripts.
              Run <code>python modules/ask/ingest.py --dir transcripts/</code> to add them.</p>
         </div>
-      ` : ''}
+      `);
+    } else {
+      bannerEl.innerHTML = '';
+    }
+  };
 
-      <div id="askStage"></div>
-    </div>
-  `);
+  async function browserAsk(question, history) {
+    const secret = getAskKeySecret();
+    const { model } = getAskKeyStatus();
+    if (!secret) throw new Error('Verify your API key in Settings first.');
+    const qLow = question.toLowerCase();
+    if (/^(?:hi+|hello+|hey+|hii+|hola|namaste|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thanks?(?:\s+you)?|thank\s+you|who\s+are\s+you|help|bye)[!?. ]*$/i.test(question)) {
+      const msg = /(thank|bye)/i.test(qLow)
+        ? "You're welcome! Whenever you're ready, ask me anything about Data Analytics, Machine Learning, or your lessons."
+        : "Hi! I'm your Meridian study assistant. Ask me to explain any **Data Analytics** or **Machine Learning** concept (like SQL, statistics, regression, or trees), ask for a **diagram**, or ask about anything in your lessons.";
+      return { ok: true, answer: msg, found: true, general: true, citations: [], sources: [], dropped: [] };
+    }
+    const sys = [
+      'You are Meridian, a friendly, thorough study tutor for Data Analytics (DA) and Machine Learning (ML).',
+      '1. Explain DA, ML, SQL, Python, statistics, Excel, Power BI, and study concepts clearly with intuition, step-by-step breakdown, and practical examples.',
+      '2. When a visual flow or comparison helps (or when asked), include an accurate ```mermaid diagram (flowchart TD or flowchart LR).',
+      '3. Restrict off-topic requests (movies, sports, politics, gossip, unrelated tasks) by replying exactly: OFF_TOPIC: I\'m focused on your lessons, Data Analytics, and Machine Learning — try asking about SQL, statistics, Python, or ML concepts!',
+    ].join('\n');
+    const msgs = [{ role: 'system', content: sys }, ...history, { role: 'user', content: question }];
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ model: model || 'gemini-2.5-flash', messages: msgs, max_tokens: 1100, temperature: 0.3 }),
+    });
+    if (!res.ok) throw new Error(`Gemini error (HTTP ${res.status}). Check your API key in Settings.`);
+    const j = await res.json();
+    const reply = String(j?.choices?.[0]?.message?.content || '').trim();
+    if (reply.startsWith('OFF_TOPIC:')) {
+      return {
+        ok: true, answer: '', found: false,
+        reason: reply.replace('OFF_TOPIC:', '').trim() || "I'm focused on your lessons, Data Analytics, and Machine Learning!",
+        citations: [], sources: [], dropped: [],
+      };
+    }
+    return { ok: true, answer: reply, found: true, general: true, citations: [], sources: [], dropped: [] };
+  }
 
-  const stage = qs('#askStage');
+  async function browserCards(lessonTitle, path, count = 6) {
+    const secret = getAskKeySecret();
+    const { model } = getAskKeyStatus();
+    if (!secret) return { ok: false, error: 'Verify your API key in Settings first.' };
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
+      body: JSON.stringify({
+        model: model || 'gemini-2.5-flash',
+        messages: [
+          { role: 'system', content: 'Return ONLY a JSON array of flashcards: [{"q":"question","a":"answer"}].' },
+          { role: 'user', content: `Write ${count} Data Analytics / ML flashcards for lesson: ${lessonTitle}` },
+        ],
+        max_tokens: 900, temperature: 0.25,
+      }),
+    });
+    if (!res.ok) return { ok: false, error: `Gemini error (HTTP ${res.status})` };
+    const j = await res.json();
+    let rawTxt = String(j?.choices?.[0]?.message?.content || '').trim();
+    rawTxt = rawTxt.replace(/^```(?:json)?\s*|\s*```$/g, '');
+    const s = rawTxt.indexOf('['); const e = rawTxt.lastIndexOf(']');
+    const arr = (s !== -1 && e !== -1) ? JSON.parse(rawTxt.slice(s, e + 1)) : [];
+    return {
+      ok: true, lesson: lessonTitle, path,
+      cards: arr.map((c) => ({ q: c.q, a: c.a, ts: '', ts_valid: false, lesson: lessonTitle, path })),
+    };
+  }
 
+  async function browserGuide(titles, title = 'Study guide') {
+    const secret = getAskKeySecret();
+    const { model } = getAskKeyStatus();
+    if (!secret) return { ok: false, error: 'Verify your API key in Settings first.' };
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
+      body: JSON.stringify({
+        model: model || 'gemini-2.5-flash',
+        messages: [
+          { role: 'system', content: 'Write a structured Markdown study guide (# Title, ## What this covers, ## Key ideas, ## Concept map with ```mermaid flowchart TD, ## Check yourself).' },
+          { role: 'user', content: `TITLE: ${title}\n\nLESSONS:\n${titles.map((t) => `- ${t}`).join('\n')}` },
+        ],
+        max_tokens: 1500, temperature: 0.25,
+      }),
+    });
+    if (!res.ok) return { ok: false, error: `Gemini error (HTTP ${res.status})` };
+    const j = await res.json();
+    return { ok: true, title, markdown: String(j?.choices?.[0]?.message?.content || '').trim(), citations: [], sources: [] };
+  }
+
+  // Paint fast first, then hydrate server status & lessons in background
+  paintBanner();
   function paint() {
+    const locked = !canUseNow();
     if (state.mode === 'ask') {
       stage.innerHTML = String(html`
         <form class="ask-form" id="askForm">
@@ -313,7 +404,7 @@ export async function render(root) {
                    placeholder="Ask about DA, ML, your lessons, or request a diagram…"
                    aria-label="Your question" autocomplete="off">
           </div>
-          <button class="btn btn-primary" type="submit" ${state.busy ? raw('disabled') : ''}>
+          <button class="btn btn-primary" type="submit" ${state.busy || locked ? raw('disabled') : ''}>
             ${state.busy ? 'Thinking…' : 'Ask'}
           </button>
           ${state.chat.length ? html`
@@ -359,7 +450,7 @@ export async function render(root) {
             `)}
           </div>
           <div class="pick-acts">
-            <button class="btn btn-primary" type="button" data-gen-cards ${state.busy ? raw('disabled') : ''}>
+            <button class="btn btn-primary" type="button" data-gen-cards ${state.busy || locked ? raw('disabled') : ''}>
               ${state.busy ? 'Writing…' : 'Generate cards'}
             </button>
           </div>
@@ -387,7 +478,7 @@ export async function render(root) {
             `)}
           </div>
           <div class="pick-acts">
-            <button class="btn btn-primary" type="button" data-gen-guide ${state.busy ? raw('disabled') : ''}>
+            <button class="btn btn-primary" type="button" data-gen-guide ${state.busy || locked ? raw('disabled') : ''}>
               ${state.busy ? 'Writing…' : 'Generate guide'}
             </button>
           </div>
@@ -412,14 +503,19 @@ export async function render(root) {
     state.error = null;
     paint();
     try {
-      const res = await fetch('/api/ask/query', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question, history }),
-      });
-      const ct = res.headers.get('content-type') || '';
-      if (!ct.includes('json')) throw new Error('The agent needs the Python server. Static hosting has no model access.');
-      const data = await res.json();
+      let data;
+      if (state.status?.configured) {
+        const res = await fetch('/api/ask/query', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question, history }),
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('json')) throw new Error('Server unreachable.');
+        data = await res.json();
+      } else {
+        data = await browserAsk(question, history);
+      }
       if (!data.ok) {
         state.chat.push({ role: 'assistant', error: data.error || 'The agent could not answer.', errorHint: data.hint || '' });
       } else {
@@ -452,7 +548,12 @@ export async function render(root) {
     if (v) runAsk(v);
   });
 
-  on(root, 'click', '[data-suggest]', (e, b) => runAsk(b.dataset.suggest));
+  on(root, 'click', '[data-open-settings]', () => { location.hash = '#/settings'; });
+
+  on(root, 'click', '[data-suggest]', (e, b) => {
+    if (!canUseNow()) { toast('Verify your API key in Settings first', 'Ask'); return; }
+    runAsk(b.dataset.suggest);
+  });
 
   on(root, 'click', '[data-clear-chat]', () => {
     state.chat = [];
@@ -484,14 +585,19 @@ export async function render(root) {
     if (!path) { toast('Pick a lesson first', 'Flashcards'); return; }
     state.busy = true; paint();
     try {
-      const res = await fetch('/api/ask/flashcards', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path, count: 6 }),
-      });
-      state.cards = await res.json();
+      if (state.status?.configured) {
+        const res = await fetch('/api/ask/flashcards', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path, count: 6 }),
+        });
+        state.cards = await res.json();
+      } else {
+        const lesson = state.lessons.find((l) => l.path === path);
+        state.cards = await browserCards(lesson ? lesson.title : path, path, 6);
+      }
     } catch (err) {
-      state.cards = { ok: false, error: 'The agent needs the Python server.' };
+      state.cards = { ok: false, error: err.message || 'Could not generate flashcards.' };
     } finally {
       state.busy = false; paint();
     }
@@ -514,14 +620,19 @@ export async function render(root) {
     if (!state.picked.size) { toast('Pick at least one lesson', 'Guide'); return; }
     state.busy = true; paint();
     try {
-      const res = await fetch('/api/ask/guide', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: [...state.picked], title: 'Study guide' }),
-      });
-      state.guide = await res.json();
+      if (state.status?.configured) {
+        const res = await fetch('/api/ask/guide', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paths: [...state.picked], title: 'Study guide' }),
+        });
+        state.guide = await res.json();
+      } else {
+        const titles = [...state.picked].map((p) => (state.lessons.find((l) => l.path === p)?.title || p));
+        state.guide = await browserGuide(titles, 'Study guide');
+      }
     } catch (err) {
-      state.guide = { ok: false, error: 'The agent needs the Python server.' };
+      state.guide = { ok: false, error: err.message || 'Could not generate study guide.' };
     } finally {
       state.busy = false; paint();
     }
@@ -535,4 +646,28 @@ export async function render(root) {
   });
 
   paint();
+
+  // Hydrate server status & lessons without blocking initial render
+  (async () => {
+    try {
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), 4000);
+      const res = await fetch('/api/ask/status', { signal: ctrl.signal });
+      clearTimeout(tid);
+      if (res.ok && (res.headers.get('content-type') || '').includes('json')) {
+        status = await res.json();
+        state.status = status;
+      }
+    } catch (e) { /* static host */ }
+    await detectMode();
+    const lessons = await listNotes('lessons');
+    state.lessons = lessons.length ? lessons : QUEUE.map((v) => ({
+      path: `lessons/${slugify(v.title || v.name)}.md`,
+      title: v.title || v.name,
+      tags: [v.track || 'Study'],
+      body: '',
+    }));
+    paintBanner();
+    paint();
+  })();
 }

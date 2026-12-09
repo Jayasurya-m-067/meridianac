@@ -182,8 +182,11 @@ export async function initStore() {
   } catch (e) { /* ignore */ }
 
   try {
-    const res = await fetch('/api/state');
-    if (res.ok) {
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 1200);
+    const res = await fetch('/api/state', { signal: ctrl.signal });
+    clearTimeout(tid);
+    if (res.ok && (res.headers.get('content-type') || '').includes('json')) {
       serverAvailable = true;
       const srv = await res.json();
       if (srv.progress && Object.keys(srv.progress).length) state.progress = srv.progress;
@@ -196,10 +199,92 @@ export async function initStore() {
       if (srv.settings && Object.keys(srv.settings).length) state.settings = srv.settings;
       if (srv.clips && Object.keys(srv.clips).length) state.clips = srv.clips;
       persistLocal();
+      hydrateVideos();
+      return true;
     }
   } catch (e) { /* static mode */ }
 
   hydrateVideos();
+  return false;
+}
+
+const ASK_KEY_LS = 'meridian_ask_key_v1';
+
+export function getAskKeyStatus() {
+  try {
+    const raw = localStorage.getItem(ASK_KEY_LS);
+    if (!raw) return { hasKey: false, valid: false, model: '', masked: '' };
+    const parsed = JSON.parse(raw);
+    const k = String(parsed.key || '').trim();
+    if (!k) return { hasKey: false, valid: false, model: '', masked: '' };
+    return {
+      hasKey: true,
+      valid: !!parsed.valid,
+      model: parsed.model || 'gemini-2.5-flash',
+      masked: '••••••••••••',
+    };
+  } catch (e) {
+    return { hasKey: false, valid: false, model: '', masked: '' };
+  }
+}
+
+export function getAskKeySecret() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(ASK_KEY_LS) || '{}');
+    return parsed.valid && parsed.key ? String(parsed.key).trim() : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+export async function verifyAndSaveAskKey(rawKey) {
+  const key = String(rawKey || '').trim();
+  if (!key || key.length < 12) {
+    return { ok: false, error: 'Please paste a valid Gemini API key.' };
+  }
+  const models = ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.0-flash'];
+  let lastErr = 'API key was rejected by Gemini.';
+  for (const model of models) {
+    try {
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), 8000);
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${key}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: 'ok' }],
+          max_tokens: 4,
+        }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(tid);
+      if (res.ok) {
+        localStorage.setItem(ASK_KEY_LS, JSON.stringify({
+          key,
+          valid: true,
+          model,
+          verifiedAt: Date.now(),
+        }));
+        return { ok: true, model };
+      }
+      if (res.status === 401 || res.status === 403) {
+        lastErr = 'Invalid API key (unauthorized).';
+        break;
+      }
+      lastErr = `Verification failed (HTTP ${res.status}).`;
+    } catch (e) {
+      lastErr = e.name === 'AbortError' ? 'Verification timed out.' : 'Network error verifying key.';
+    }
+  }
+  return { ok: false, error: lastErr };
+}
+
+export function clearAskKey() {
+  try { localStorage.removeItem(ASK_KEY_LS); } catch (e) { /* ignore */ }
 }
 
 export function getTasksForDate(dateStr) {

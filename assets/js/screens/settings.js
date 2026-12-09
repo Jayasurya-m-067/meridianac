@@ -12,6 +12,9 @@ import {
   hasLocalServer,
   downloadBackupJSON,
   promptRestoreBackup,
+  getAskKeyStatus,
+  verifyAndSaveAskKey,
+  clearAskKey,
 } from '../store.js';
 
 function rowHTML(row, gi, ri, saved) {
@@ -58,6 +61,7 @@ function rowHTML(row, gi, ri, saved) {
 export function render(root) {
   const saved = getSettingsState();
   const isLocal = hasLocalServer();
+  const askKey = getAskKeyStatus();
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
 
   root.innerHTML = String(html`
@@ -101,6 +105,25 @@ export function render(root) {
                 <button class="btn btn-ghost btn-sm" type="button" data-backup-now>Backup now</button>
                 <button class="btn btn-ghost btn-sm" type="button" data-restore-backup>Restore backup</button>
               </div>
+            </div>
+          </div>
+          <div class="setrow">
+            <div class="lab">
+              <b>Ask AI API key</b>
+              <span>Stored masked in this browser only — never visible to others. Ask unlocks only after verification.</span>
+            </div>
+            <div class="ctl">
+              ${askKey.valid ? html`
+                <div class="pathfield" style="max-width:360px">
+                  <div class="inp">${askKey.masked} · Verified</div>
+                  <button class="btn btn-ghost btn-sm" type="button" data-clear-ask-key>Remove key</button>
+                </div>
+              ` : html`
+                <div class="pathfield" style="max-width:360px">
+                  <input type="password" id="askKeyInput" class="inp" placeholder="Paste Gemini API key…" autocomplete="off" style="min-width:190px">
+                  <button class="btn btn-primary btn-sm" type="button" data-verify-ask-key>Verify &amp; Save</button>
+                </div>
+              `}
             </div>
           </div>
           <div class="setrow">
@@ -177,5 +200,29 @@ export function render(root) {
 
   on(root, 'click', '[data-restore-backup]', () => {
     promptRestoreBackup();
+  });
+
+  on(root, 'click', '[data-verify-ask-key]', async (e, b) => {
+    const inp = root.querySelector('#askKeyInput');
+    const rawKey = inp ? inp.value.trim() : '';
+    if (!rawKey) { toast('Paste your Gemini API key first', 'Security'); return; }
+    b.disabled = true;
+    b.textContent = 'Verifying…';
+    const res = await verifyAndSaveAskKey(rawKey);
+    if (res.ok) {
+      if (inp) inp.value = '';
+      toast('API key verified and saved securely (hidden)', 'Security');
+      render(root);
+    } else {
+      b.disabled = false;
+      b.textContent = 'Verify & Save';
+      toast(res.error || 'Invalid API key', 'Security');
+    }
+  });
+
+  on(root, 'click', '[data-clear-ask-key]', () => {
+    clearAskKey();
+    toast('API key removed from this browser', 'Security');
+    render(root);
   });
 }

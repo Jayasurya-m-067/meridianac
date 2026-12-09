@@ -137,9 +137,6 @@ function readerHTML() {
 /* ---------------- screen ---------------- */
 
 export async function render(root) {
-  await detectMode();
-  state.stats = await vaultStats();
-
   root.innerHTML = String(html`
     <div class="page">
       ${pagehead(
@@ -162,9 +159,7 @@ export async function render(root) {
           ${icon('search', 13)}
           <input type="search" id="vaultSearch" placeholder="Search titles, tags and body…" aria-label="Search notes">
         </div>
-        <span class="vault-mode" title="Where notes are stored">
-          ${currentMode() === 'server' ? 'vault/ on disk' : 'browser storage'}
-        </span>
+        <span class="vault-mode" id="vaultModeLabel" title="Where notes are stored">loading…</span>
       </div>
 
       <div class="vault-layout">
@@ -173,6 +168,12 @@ export async function render(root) {
       </div>
     </div>
   `);
+
+  detectMode().then(async () => {
+    state.stats = await vaultStats();
+    const lbl = qs('#vaultModeLabel');
+    if (lbl) lbl.textContent = currentMode() === 'server' ? 'vault/ on disk' : 'browser storage';
+  });
 
   const listEl = qs('#vaultList');
   const readEl = qs('#vaultRead');

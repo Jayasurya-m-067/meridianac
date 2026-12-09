@@ -41,10 +41,10 @@ export function renderRail() {
       ${NAV.map((g) => html`
         ${g.group ? html`<div class="grp">${g.group}</div>` : ''}
         ${g.items.map((it) => html`
-          <a class="navi" href="#/${it.id}" data-nav="${it.id}" aria-current="false">
+          <button type="button" class="navi" data-nav="${it.id}" aria-current="false">
             ${icon(it.icon, 15)}<span class="lbl">${it.label}</span>
             ${it.count ? html`<span class="cnt">${it.count}</span>` : ''}
-          </a>
+          </button>
         `)}
       `)}
     </nav>
@@ -84,7 +84,11 @@ export function renderRail() {
     if (!el.contains(e.relatedTarget)) hideTip();
   });
   on(rail, 'focusout', '.navi', hideTip);
-  on(rail, 'click', '.navi', hideTip);
+  on(rail, 'click', '.navi', (e, el) => {
+    hideTip();
+    const id = el.dataset.nav;
+    if (id && location.hash !== `#/${id}`) location.hash = `#/${id}`;
+  });
 }
 
 /* ---------------- TOPBAR ---------------- */

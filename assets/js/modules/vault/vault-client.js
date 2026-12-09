@@ -56,7 +56,10 @@ function localRecord(n) {
 export async function detectMode() {
   if (mode !== 'unknown') return mode;
   try {
-    const res = await fetch(`${API}/stats`, { headers: { Accept: 'application/json' } });
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 1200);
+    const res = await fetch(`${API}/stats`, { headers: { Accept: 'application/json' }, signal: ctrl.signal });
+    clearTimeout(tid);
     const ct = res.headers.get('content-type') || '';
     if (res.ok && ct.includes('application/json')) {
       mode = 'server';

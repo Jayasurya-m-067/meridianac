@@ -6,13 +6,16 @@ import { initTheme, renderRail, renderTopbar, wireChrome } from './chrome.js';
 import { startRouter } from './router.js';
 import { initStore } from './store.js';
 
-async function boot() {
+function boot() {
   initTheme();
   renderRail();
   renderTopbar(['Overview']);
   wireChrome();
-  await initStore();
+  const syncPromise = initStore();
   startRouter();
+  syncPromise.then((changed) => {
+    if (changed) window.dispatchEvent(new HashChangeEvent('hashchange'));
+  }).catch(() => {});
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
