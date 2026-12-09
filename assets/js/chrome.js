@@ -416,6 +416,22 @@ export function wireChrome() {
     } else if (e.shiftKey && e.key.toLowerCase() === 'k' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
       e.preventDefault();
       openCommandPalette();
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 't' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) {
+      const todayBtn = Array.from(document.querySelectorAll('#view button')).find((b) => b.textContent.trim() === 'Today');
+      if (todayBtn) {
+        e.preventDefault();
+        todayBtn.click();
+      }
+    } else if (e.key === 'Escape') {
+      const drop = qs('#globalSearchDrop');
+      if (drop) drop.hidden = true;
+      const acct = qs('#accountMenu');
+      if (acct) acct.remove();
+      const vm = qs('#videoModal.open');
+      if (vm) {
+        const closeBtn = vm.querySelector('[data-close], .vm-x, button');
+        if (closeBtn) closeBtn.click();
+      }
     }
     if (document.activeElement?.id === 'globalSearchInput') {
       const drop = qs('#globalSearchDrop');

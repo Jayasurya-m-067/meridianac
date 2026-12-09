@@ -129,7 +129,7 @@ export function render(root) {
           <div class="setrow">
             <div class="lab">
               <b>Keyboard shortcuts</b>
-              <span>${isMac ? '⌘K' : 'Ctrl+K'} search · Shift+K command palette · Escape close · Today jumps to today</span>
+              <span><kbd>${isMac ? '⌘K' : 'Ctrl+K'}</kbd> search · <kbd>Shift+K</kbd> command palette · <kbd>Esc</kbd> close · <kbd>T</kbd> jump to today (Planner &amp; Calendar)</span>
             </div>
             <div class="ctl"></div>
           </div>
