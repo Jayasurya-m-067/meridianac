@@ -1,11 +1,18 @@
 /* ============================================================
-   settings.js — grouped rows, one control per row, no mystery
+   settings.js — grouped rows, browser-truthful storage & backup
    ============================================================ */
 
-import { SETTINGS } from '../data.js';
-import { html, pagehead, btn, on, qs } from '../ui.js';
+import { SETTINGS, QUEUE } from '../data.js';
+import { html, pagehead, btn, on } from '../ui.js';
 import { toast } from '../chrome.js';
-import { getSettingsState, saveSettingsState, pickLocalMediaFolder } from '../store.js';
+import {
+  getSettingsState,
+  saveSettingsState,
+  pickLocalMediaFolder,
+  hasLocalServer,
+  downloadBackupJSON,
+  promptRestoreBackup,
+} from '../store.js';
 
 function rowHTML(row, gi, ri, saved) {
   const id = `s-${gi}-${ri}`;
@@ -31,7 +38,7 @@ function rowHTML(row, gi, ri, saved) {
       : (saved.numbers && key in saved.numbers ? saved.numbers[key] : row.value);
     ctl = html`
       <div class="numfield">
-        <input type="number" value="${val}" aria-labelledby="${id}-l" data-num="${key}">
+        <input type="number" value="${val}" min="10" max="100" aria-labelledby="${id}-l" data-num="${key}">
         <span>${row.unit}</span>
       </div>
     `;
@@ -50,11 +57,14 @@ function rowHTML(row, gi, ri, saved) {
 
 export function render(root) {
   const saved = getSettingsState();
+  const isLocal = hasLocalServer();
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+
   root.innerHTML = String(html`
     <div class="page">
       ${pagehead(
         'Settings',
-        'Directories, thresholds and the focus rules that hold you to them.',
+        'Directories, thresholds and rules. Changes save automatically.',
         html`${btn('Save all', { rank: 'primary', data: 'data-save-all' })}`
       )}
 
@@ -69,29 +79,36 @@ export function render(root) {
             ${g.rows.map((row, ri) => rowHTML(row, gi, ri, saved))}
             ${g.actions.length ? html`
               <div class="flex" style="margin-top:var(--s4);gap:var(--s2)">
-                ${g.actions.map((a) => btn(a.label, { rank: a.primary ? 'primary' : 'ghost', data: a.label === 'Scan now' ? 'data-scan-now' : '' }))}
+                ${g.actions.map((a) => btn(a.label, { rank: a.primary ? 'primary' : 'ghost', data: a.label === 'Scan now' ? 'data-scan-now' : 'data-save-all' }))}
               </div>
             ` : ''}
           </section>
         `)}
 
         <section class="setgroup">
-          <div class="gh"><h2>About</h2></div>
+          <div class="gh"><h2>Data &amp; Backup</h2></div>
           <p class="gd">
-            Meridian 2.0.0 · local-first. All study data stays on this machine;
-            nothing is uploaded. Backups are written to the configured root.
+            Meridian 2.0 · local-first. ${isLocal ? 'Synced to study-data.json on this machine.' : 'All study data lives in this browser (localStorage); nothing is uploaded.'}
           </p>
           <div class="setrow">
             <div class="lab">
               <b>Data location</b>
-              <span>Where the study database and backups live.</span>
+              <span>Where progress, tasks, notes, and revision cards live.</span>
             </div>
             <div class="ctl">
-              <div class="pathfield" style="max-width:320px">
-                <div class="inp">%APPDATA%\Meridian</div>
+              <div class="pathfield" style="max-width:360px">
+                <div class="inp">${isLocal ? 'study-data.json (local)' : 'This browser (localStorage)'}</div>
                 <button class="btn btn-ghost btn-sm" type="button" data-backup-now>Backup now</button>
+                <button class="btn btn-ghost btn-sm" type="button" data-restore-backup>Restore backup</button>
               </div>
             </div>
+          </div>
+          <div class="setrow">
+            <div class="lab">
+              <b>Keyboard shortcuts</b>
+              <span>${isMac ? '⌘K' : 'Ctrl+K'} search · Shift+K command palette · Escape close · Today jumps to today</span>
+            </div>
+            <div class="ctl"></div>
           </div>
         </section>
       </div>
@@ -117,6 +134,7 @@ export function render(root) {
     const val = Number(numInp.value);
     if (SETTINGS[gi].rows[ri].label === 'Completion threshold') {
       saved.threshold = Math.max(10, Math.min(100, val || 90));
+      numInp.value = String(saved.threshold);
     } else {
       if (!saved.numbers) saved.numbers = {};
       saved.numbers[key] = val;
@@ -131,35 +149,33 @@ export function render(root) {
   });
 
   on(root, 'click', '[data-scan-now]', async () => {
-    try {
-      const res = await fetch('/api/rescan', { method: 'POST' });
-      if (res.ok) {
-        const info = await res.json();
-        toast(`Scanned <b>${info.count} videos</b> (${info.hours} h)`, 'Settings');
-        return;
-      }
-    } catch (e) { /* static */ }
-    toast('Rescan requires server.py', 'Settings');
+    if (isLocal) {
+      try {
+        const res = await fetch('/api/rescan', { method: 'POST' });
+        if (res.ok) {
+          const info = await res.json();
+          toast(`Scanned <b>${info.count} videos</b> (${info.hours} h)`, 'Settings');
+          return;
+        }
+      } catch (e) { /* fallback */ }
+    }
+    toast(`Recounted <b>${QUEUE.length} indexed lessons</b> in library`, 'Settings');
   });
 
   on(root, 'click', '[data-browse]', async () => {
     try {
       const name = await pickLocalMediaFolder();
-      toast(`Connected local folder <b>${name}</b> for browser playback`, 'Settings');
+      toast(`Connected local folder <b>${name}</b>`, 'Settings');
     } catch (err) {
-      toast(err.name === 'AbortError' ? 'Folder selection cancelled' : 'Media root is M:\\projecto1 on localhost (or pick folder in Chrome/Edge on HTTPS)', 'Settings');
+      toast(err.name === 'AbortError' ? 'Folder selection cancelled' : 'Folder access needs Chrome or Edge.', 'Settings');
     }
   });
 
-  on(root, 'click', '[data-backup-now]', async () => {
-    try {
-      const res = await fetch('/api/backup', { method: 'POST' });
-      if (res.ok) {
-        const info = await res.json();
-        toast(`Backup saved to <b>${info.file}</b>`, 'Backup');
-        return;
-      }
-    } catch (e) { /* static */ }
-    toast('Backup requires server.py', 'Backup');
+  on(root, 'click', '[data-backup-now]', () => {
+    downloadBackupJSON();
+  });
+
+  on(root, 'click', '[data-restore-backup]', () => {
+    promptRestoreBackup();
   });
 }

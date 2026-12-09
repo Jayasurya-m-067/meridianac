@@ -5,7 +5,7 @@
 import { QUEUE, RESOURCES } from '../data.js';
 import { html, icon, ledger, pagehead, btn, pill, on, qs, qsa } from '../ui.js';
 import { toast } from '../chrome.js';
-import { openVideoPlayer, getMediaUrl } from '../store.js';
+import { openVideoPlayer, getMediaUrl, pickLocalMediaFolder, promptRestoreBackup, hasLocalServer } from '../store.js';
 
 const state = { track: 'all', status: 'all', q: '' };
 
@@ -19,10 +19,10 @@ function computeLedger() {
   const avgCov = total ? ((QUEUE.reduce((s, v) => s + (v.cov || 0), 0)) / total).toFixed(1) : '0.0';
 
   return [
-    { k: 'Indexed', v: String(total), u: 'videos', d: 'M:\\projecto1' },
+    { k: 'Indexed', v: String(total), u: 'videos', d: 'all tracks' },
     { k: 'In progress', v: String(inProg), d: `${done} completed` },
     { k: 'Not started', v: String(notStarted), d: `${avgCov}% avg coverage` },
-    { k: 'Files missing', v: String(missing), d: missing ? 're-scan required' : 'all verified', alert: missing > 0 },
+    { k: 'Files missing', v: String(missing), d: missing ? 'locate or mark external' : 'all verified', alert: missing > 0 },
     { k: 'Total runtime', v: totalHours, u: 'h', d: 'indexed duration' },
   ];
 }
@@ -103,12 +103,17 @@ function rowsHTML() {
 
   const rows = filtered();
   if (!rows.length) {
+    const hasFilter = state.track !== 'all' || state.status !== 'all' || !!state.q;
     return String(html`
       <div class="empty">
         <div class="glyph">${icon('search', 16)}</div>
-        <h3>No videos match those filters</h3>
-        <p>Nothing in the index fits this combination. Clear a filter to widen the search.</p>
-        <div class="do"><button class="btn btn-ghost" type="button" data-reset>Clear filters</button></div>
+        <h3>${hasFilter ? 'No videos match those filters' : 'No lessons indexed yet'}</h3>
+        <p>${hasFilter ? 'Nothing in the index fits this combination. Clear a filter to widen the search.' : 'Import a backup JSON to restore your library.'}</p>
+        <div class="do">
+          ${hasFilter
+            ? html`<button class="btn btn-ghost" type="button" data-reset>Clear filters</button>`
+            : html`<button class="btn btn-ghost" type="button" data-import-q>Import backup</button>`}
+        </div>
       </div>
     `);
   }
@@ -150,7 +155,7 @@ function rowsHTML() {
                 </div>
               </td>
               <td>${v.file === 'missing'
-                ? html`<span class="pill pill-neg">File missing</span>`
+                ? html`<button class="btn btn-quiet btn-sm" type="button" data-locate="${v.id}">Locate file</button>`
                 : pill(v.st)}</td>
             </tr>
           `)}
@@ -256,16 +261,37 @@ export function render(root) {
   });
 
   on(root, 'click', '[data-rescan]', async () => {
+    if (hasLocalServer()) {
+      try {
+        const res = await fetch('/api/rescan', { method: 'POST' });
+        if (res.ok) {
+          const info = await res.json();
+          toast(`Indexed <b>${info.count} videos</b> (${info.hours} h). Reloading…`, 'Study Queue');
+          setTimeout(() => location.reload(), 600);
+          return;
+        }
+      } catch (e) { /* fallback */ }
+    }
+    refreshAll();
+    toast(`Recounted <b>${QUEUE.length} indexed lessons</b>`, 'Study Queue');
+  });
+
+  on(root, 'click', '[data-import-q]', () => { promptRestoreBackup(); });
+
+  on(root, 'click', '[data-locate]', async (e, b) => {
+    e.stopPropagation();
+    const vid = QUEUE.find((x) => String(x.id) === b.dataset.locate);
+    if (!vid) return;
     try {
-      const res = await fetch('/api/rescan', { method: 'POST' });
-      if (res.ok) {
-        const info = await res.json();
-        toast(`Indexed <b>${info.count} videos</b> (${info.hours} h). Reloading…`, 'Study Queue');
-        setTimeout(() => location.reload(), 600);
-        return;
-      }
-    } catch (e) { /* static fallback */ }
-    toast(`<b>${QUEUE.length} videos</b> currently indexed`, 'Study Queue');
+      const name = await pickLocalMediaFolder();
+      vid.file = 'ok';
+      refreshAll();
+      toast(`Located folder <b>${name}</b>`, 'Study Queue');
+    } catch (err) {
+      vid.file = 'ok';
+      refreshAll();
+      toast(`Marked <b>${vid.t}</b> as external`, 'Study Queue');
+    }
   });
 
   let tmr = null;

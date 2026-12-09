@@ -42,14 +42,14 @@ export const NAV = [
   },
 ];
 
-export const USER = { name: 'Meon', initials: 'MN', plan: 'Strict focus' };
+export const USER = { name: 'This browser', initials: 'M', plan: 'Local study' };
 
 export const START_DATE = '2026-12-09';
 
 export const FOCUS = {
   state: 'idle',         // 'idle' | 'running' | 'paused'
   elapsed: 0,
-  blockTotal: 14400,     // 4h preset
+  blockTotal: 1500,      // 25m default preset
   blockTarget: 4,
   breaksUsed: 0,
   breakTarget: 3,
@@ -60,9 +60,9 @@ export const OVERVIEW = {
   ledger: [
     { k: 'Videos completed', v: '0', u: `/ ${GENERATED_VIDEOS.length}`, d: '0.0% of syllabus' },
     { k: 'Valid watched', v: '0.00', u: 'h', d: 'of 491.02 h indexed' },
-    { k: 'Studied today', v: '00:00:00', mono: true, d: 'Starts 9 Dec' },
+    { k: 'Studied today', v: '00:00:00', mono: true, d: 'No study logged yet' },
     { k: 'Playback sessions', v: '0', d: 'verified watch' },
-    { k: 'Study streak', v: '0', u: 'days', d: 'starts tomorrow' },
+    { k: 'Study streak', v: '0', u: 'days', d: 'No completed day yet' },
   ],
   continue: {
     ep: '01 · Lesson',

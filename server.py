@@ -84,6 +84,28 @@ class StudyHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/state":
             self._send_json(200, load_state())
             return
+        if parsed.path == "/api/subtitle":
+            qs_map = urllib.parse.parse_qs(parsed.query)
+            rel = (qs_map.get("rel") or [""])[0].lstrip("/")
+            srt_path = (APP_ROOT / "transcripts" / Path(rel).with_suffix(".srt")).resolve()
+            t_root = (APP_ROOT / "transcripts").resolve()
+            try:
+                srt_path.relative_to(t_root)
+            except ValueError:
+                self.send_error(403, "Forbidden")
+                return
+            if not srt_path.is_file():
+                self.send_error(404, "No subtitle")
+                return
+            srt_txt = srt_path.read_text(encoding="utf-8", errors="replace")
+            vtt_txt = "WEBVTT\n\n" + re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", srt_txt)
+            body = vtt_txt.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/vtt; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if parsed.path.startswith("/media/"):
             self._serve_media(parsed.path[len("/media/"):])
             return
@@ -124,6 +146,62 @@ class StudyHandler(http.server.SimpleHTTPRequestHandler):
             bfile = bdir / f"study-data-{stamp}.json"
             bfile.write_text(json.dumps(load_state(), ensure_ascii=False, indent=2), encoding="utf-8")
             self._send_json(200, {"ok": True, "file": f"backups/{bfile.name}"})
+            return
+
+        if parsed.path == "/api/transcribe":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except json.JSONDecodeError:
+                self._send_json(400, {"error": "Invalid JSON"})
+                return
+            rel = str(body.get("relPath") or "").lstrip("/")
+            try:
+                vid_path = (MEDIA_ROOT / rel).resolve()
+                vid_path.relative_to(MEDIA_ROOT)
+            except ValueError:
+                self._send_json(403, {"error": "Forbidden"})
+                return
+            if not vid_path.is_file():
+                self._send_json(404, {"error": "Video file not found"})
+                return
+            srt_out = APP_ROOT / "transcripts" / Path(rel).with_suffix(".srt")
+            if srt_out.is_file():
+                self._send_json(200, {"ok": True, "cached": True})
+                return
+            try:
+                from faster_whisper import WhisperModel
+                import generate_subtitles as gs
+                if not hasattr(StudyHandler, "_whisper_model"):
+                    StudyHandler._whisper_model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
+                segments, _ = StudyHandler._whisper_model.transcribe(str(vid_path), beam_size=1, vad_filter=True)
+                lines = []
+                cues = 0
+                for idx, seg in enumerate(segments, 1):
+                    text = seg.text.strip()
+                    if not text:
+                        continue
+                    lines.append(f"{idx}\n{gs.fmt_srt_ts(seg.start)} --> {gs.fmt_srt_ts(seg.end)}\n{text}\n")
+                    cues += 1
+                srt_out.parent.mkdir(parents=True, exist_ok=True)
+                srt_out.write_text("\n".join(lines), encoding="utf-8")
+                if vault_api and ask_api:
+                    import vault, ingest, ask
+                    parsed_cues = ingest.parse_srt(srt_out.read_text(encoding="utf-8", errors="replace"))
+                    body_lines = "\n".join(f"@{ingest.hms(s)} {t}" for s, t in parsed_cues)
+                    for item in vault.list_notes("lessons"):
+                        n = vault.read_note(item["path"])
+                        if n and n.get("lesson") == rel:
+                            new_body = re.sub(r"\n## Transcript\b.*?(?=\n## |\Z)", f"\n## Transcript\n\n{body_lines}\n", n["body"], flags=re.S)
+                            if new_body == n["body"]:
+                                new_body = n["body"].rstrip() + f"\n\n## Transcript\n\n{body_lines}\n"
+                            vault.write_note(rel=item["path"], title=n["title"], body=new_body, tags=n.get("tags", []), lesson=n.get("lesson", ""), kind="lessons")
+                            break
+                    ask.build_index(force=True)
+                self._send_json(200, {"ok": True, "cached": False, "cues": cues})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": str(e)})
             return
 
         if parsed.path == "/api/focus-guard":

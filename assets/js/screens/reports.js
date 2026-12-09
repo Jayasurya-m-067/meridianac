@@ -1,45 +1,154 @@
 /* ============================================================
-   reports.js — a report builder that looks like a tool, not a form
+   reports.js — 4 report views, real session counts, CSV & PDF
    ============================================================ */
 
-import { html, icon, pagehead, sechead, btn, on, qs } from '../ui.js';
+import { QUEUE } from '../data.js';
+import { html, icon, pagehead, sechead, btn, pill, on, qs } from '../ui.js';
 import { toast } from '../chrome.js';
-import { fmtHMS, getAllDailyLog, todayISO } from '../store.js';
+import {
+  fmtHMS,
+  getAllDailyLog,
+  getAllFocusLog,
+  getFocusSessions,
+  getRoadmaps,
+  todayISO,
+} from '../store.js';
 
 let filterFrom = '2026-12-09';
 let filterTo = '2027-01-09';
-
-function spark(bars) {
-  const max = Math.max(...bars, 1);
-  return html`
-    <div class="spark" aria-hidden="true">
-      ${bars.map((b) => html`<i style="height:${Math.max((b / max) * 14, 1)}px"></i>`)}
-    </div>
-  `;
-}
+let reportType = 'daily'; // 'daily' | 'sessions' | 'coverage'
 
 export function render(root) {
   const daily = getAllDailyLog();
-  const rows = Object.entries(daily)
+  const focusLog = getAllFocusLog();
+  const sessions = getFocusSessions();
+
+  const dailyRows = Object.entries(daily)
     .filter(([date, sec]) => sec > 0 && date >= filterFrom && date <= filterTo)
     .sort(([a], [b]) => b.localeCompare(a))
-    .map(([date, sec]) => ({
-      date,
-      time: fmtHMS(sec),
-      hours: (sec / 3600).toFixed(2),
-      sessions: 1,
-      spark: [Math.round(sec / 60)],
-    }));
-  const totalSec = rows.reduce((s, r) => s + (daily[r.date] || 0), 0);
+    .map(([date, sec]) => {
+      const fSec = focusLog[date] || 0;
+      const sessCount = Math.max(1, sessions.filter((s) => s.start && s.start.includes(date.slice(5))).length);
+      return {
+        date,
+        time: fmtHMS(sec),
+        hours: (sec / 3600).toFixed(2),
+        focusHours: (fSec / 3600).toFixed(2),
+        sessions: sessCount,
+      };
+    });
+
+  const totalSec = dailyRows.reduce((s, r) => s + (daily[r.date] || 0), 0);
+  const totalSessions = dailyRows.reduce((s, r) => s + r.sessions, 0);
+
+  const covRows = [];
+  for (const rm of getRoadmaps()) {
+    for (const ph of rm.phases) {
+      const vids = QUEUE.filter((v) => v.track.toLowerCase() === rm.id && v.folder === ph.name);
+      const done = vids.filter((v) => v.st === 'done').length;
+      const tSec = vids.reduce((s, v) => s + (v.durSec || 0), 0);
+      const wSec = vids.reduce((s, v) => s + (v.watchSec || 0), 0);
+      covRows.push({
+        track: rm.code,
+        phase: ph.name,
+        done,
+        total: vids.length || ph.topics.length,
+        pct: tSec > 0 ? ((wSec / tSec) * 100).toFixed(1) : '0.0',
+        hours: (wSec / 3600).toFixed(2),
+      });
+    }
+  }
+
   const r = {
     summary: {
       range: `${filterFrom} → ${filterTo}`,
-      days: String(rows.length),
+      days: String(dailyRows.length),
       total: fmtHMS(totalSec),
       hours: (totalSec / 3600).toFixed(2),
     },
-    rows,
   };
+
+  function tableHTML() {
+    if (reportType === 'sessions') {
+      return String(html`
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th scope="col">Started</th><th scope="col">Phase</th><th scope="col" class="num">Duration</th>
+              <th scope="col">Track</th><th scope="col">Task</th><th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${sessions.length ? sessions.map((s) => html`
+              <tr>
+                <td class="t num">${s.start}</td>
+                <td>${s.phase}</td>
+                <td class="num">${s.dur}</td>
+                <td>${s.track}</td>
+                <td>${s.task}</td>
+                <td>${pill(s.st)}</td>
+              </tr>
+            `) : html`<tr><td colspan="6" style="color:var(--muted);padding:var(--s5)">No focus or playback sessions recorded yet.</td></tr>`}
+          </tbody>
+        </table>
+      `);
+    }
+    if (reportType === 'coverage') {
+      return String(html`
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th scope="col">Track</th><th scope="col">Phase</th><th scope="col" class="num">Done</th>
+              <th scope="col" class="num">Total</th><th scope="col" class="num">Coverage</th><th scope="col" class="num">Hours</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${covRows.map((c) => html`
+              <tr>
+                <td><span class="q-trackbadge ${c.track.toLowerCase()}">${c.track}</span></td>
+                <td class="t">${c.phase}</td>
+                <td class="num">${c.done}</td>
+                <td class="num">${c.total}</td>
+                <td class="num">${c.pct}%</td>
+                <td class="num">${c.hours} h</td>
+              </tr>
+            `)}
+          </tbody>
+        </table>
+      `);
+    }
+    return String(html`
+      <table class="tbl">
+        <thead>
+          <tr>
+            <th scope="col">Date</th>
+            <th scope="col" class="num">Study time</th>
+            <th scope="col" class="num">Hours</th>
+            <th scope="col" class="num">Focus h</th>
+            <th scope="col" class="num">Sessions</th>
+            <th scope="col"><span class="sr-only">Open</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${dailyRows.length ? dailyRows.map((row) => html`
+            <tr data-open-cal="${row.date}" style="cursor:pointer">
+              <td class="t num" style="font-size:var(--t-ui)">${row.date}</td>
+              <td class="num">${row.time}</td>
+              <td class="num">${row.hours}</td>
+              <td class="num">${row.focusHours}</td>
+              <td class="num">${row.sessions}</td>
+              <td style="text-align:right">
+                <span class="row-act" title="Open in Calendar">${icon('arrowright', 13)}</span>
+              </td>
+            </tr>
+          `) : html`<tr><td colspan="6" style="color:var(--muted);padding:var(--s5)">No study logged in this date range.</td></tr>`}
+        </tbody>
+      </table>
+    `);
+  }
+
+  const rowCount = reportType === 'sessions' ? sessions.length : reportType === 'coverage' ? covRows.length : dailyRows.length;
+  const titleMap = { daily: 'Daily study report', sessions: 'Session detail', coverage: 'Coverage audit' };
 
   root.innerHTML = String(html`
     <div class="page">
@@ -53,10 +162,10 @@ export function render(root) {
         <div class="fld">
           <label for="rtype">Report</label>
           <select id="rtype" class="select" style="height:30px">
-            <option>Daily study report</option>
-            <option>Session detail</option>
-            <option>Coverage audit</option>
-            <option>Migration log</option>
+            <option value="daily" ${reportType === 'daily' ? 'selected' : ''}>Daily study report</option>
+            <option value="sessions" ${reportType === 'sessions' ? 'selected' : ''}>Session detail</option>
+            <option value="coverage" ${reportType === 'coverage' ? 'selected' : ''}>Coverage audit</option>
+            <option value="migration" disabled>Migration log (No migration recorded)</option>
           </select>
         </div>
         <div class="fld">
@@ -75,72 +184,42 @@ export function render(root) {
       </div>
 
       <div class="report-summary">
-        <div class="m">
-          <div class="k">Range</div>
-          <div class="v mono" style="font-size:15px">${r.summary.range}</div>
-        </div>
-        <div class="m">
-          <div class="k">Active days</div>
-          <div class="v">${r.summary.days}</div>
-        </div>
-        <div class="m">
-          <div class="k">Total time</div>
-          <div class="v mono">${r.summary.total}</div>
-        </div>
-        <div class="m">
-          <div class="k">Hours</div>
-          <div class="v">${r.summary.hours}<u> h</u></div>
-        </div>
-        <div class="m">
-          <div class="k">Sessions</div>
-          <div class="v">${r.rows.length}</div>
-        </div>
+        <div class="m"><div class="k">Range</div><div class="v mono" style="font-size:15px">${r.summary.range}</div></div>
+        <div class="m"><div class="k">Active days</div><div class="v">${r.summary.days}</div></div>
+        <div class="m"><div class="k">Total time</div><div class="v mono">${r.summary.total}</div></div>
+        <div class="m"><div class="k">Hours</div><div class="v">${r.summary.hours}<u> h</u></div></div>
+        <div class="m"><div class="k">Sessions</div><div class="v">${totalSessions}</div></div>
       </div>
 
       <section style="margin-top:var(--s5)">
-        ${sechead('Daily study report', 'One row per day with recorded playback',
-          html`<span style="font-family:var(--f-mono);font-size:var(--t-xs);color:var(--muted)">${r.rows.length} rows</span>`)}
-        <div class="tblwrap">
-          <table class="tbl">
-            <thead>
-              <tr>
-                <th scope="col">Date</th>
-                <th scope="col" class="num">Study time</th>
-                <th scope="col" class="num">Hours</th>
-                <th scope="col" class="num">Sessions</th>
-                <th scope="col">Distribution</th>
-                <th scope="col"><span class="sr-only">Actions</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              ${r.rows.map((row) => html`
-                <tr>
-                  <td class="t num" style="font-size:var(--t-ui)">${row.date}</td>
-                  <td class="num num">${row.time}</td>
-                  <td class="num num">${row.hours}</td>
-                  <td class="num num">${row.sessions}</td>
-                  <td>${spark(row.spark)}</td>
-                  <td style="text-align:right">
-                    <span class="row-act">${icon('arrowright', 13)}</span>
-                  </td>
-                </tr>
-              `)}
-            </tbody>
-          </table>
-        </div>
-        <p style="font-size:var(--t-xs);color:var(--faint);margin-top:var(--s3);line-height:1.6;max-width:70ch">
-          Only two days in this range have recorded playback. Days with no sessions are omitted rather than
-          shown as zero rows — the range header states the window, so the absence is legible.
-        </p>
+        ${sechead(titleMap[reportType], 'Click any day row to inspect in Calendar',
+          html`<span style="font-family:var(--f-mono);font-size:var(--t-xs);color:var(--muted)">${rowCount} rows</span>`)}
+        <div class="tblwrap" id="repTableWrap"></div>
       </section>
     </div>
   `);
+
+  const wrap = qs('#repTableWrap');
+  if (wrap) wrap.innerHTML = tableHTML();
+
+  const selType = qs('#rtype');
+  if (selType) {
+    selType.addEventListener('change', () => {
+      reportType = selType.value;
+      render(root);
+    });
+  }
+
+  on(root, 'click', '[data-open-cal]', (e, tr) => {
+    sessionStorage.setItem('sm-cal-date', tr.dataset.openCal);
+    location.hash = '#/calendar';
+  });
 
   on(root, 'click', '[data-gen]', () => {
     filterFrom = qs('#rfrom', root).value || filterFrom;
     filterTo = qs('#rto', root).value || filterTo;
     render(root);
-    toast('Report regenerated for the selected range', 'Reports');
+    toast('Report updated', 'Reports');
   });
 
   on(root, 'click', '[data-rep-today]', () => {
@@ -148,15 +227,21 @@ export function render(root) {
     filterFrom = t;
     filterTo = t;
     render(root);
-    toast(`Filtered to <b>${t}</b>`, 'Reports');
   });
 
   on(root, 'click', '[data-csv]', () => {
-    const csvLines = ['Date,StudyTime,Hours,Sessions', ...r.rows.map((row) => `${row.date},${row.time},${row.hours},${row.sessions}`)];
+    let csvLines = [];
+    if (reportType === 'sessions') {
+      csvLines = ['Started,Phase,Duration,Track,Task,Status', ...sessions.map((s) => `"${s.start}",${s.phase},${s.dur},"${s.track}","${s.task}",${s.st}`)];
+    } else if (reportType === 'coverage') {
+      csvLines = ['Track,Phase,Done,Total,CoveragePct,Hours', ...covRows.map((c) => `${c.track},"${c.phase}",${c.done},${c.total},${c.pct},${c.hours}`)];
+    } else {
+      csvLines = ['Date,StudyTime,Hours,FocusHours,Sessions', ...dailyRows.map((row) => `${row.date},${row.time},${row.hours},${row.focusHours},${row.sessions}`)];
+    }
     const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `study-report-${filterFrom}-to-${filterTo}.csv`;
+    a.download = `meridian-${reportType}-${filterFrom}-to-${filterTo}.csv`;
     a.click();
     URL.revokeObjectURL(a.href);
     toast('Downloaded CSV report', 'Reports');

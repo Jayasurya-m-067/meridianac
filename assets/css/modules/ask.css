@@ -181,6 +181,50 @@
   font-family: var(--f-mono);
 }
 
+.ask-chat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+.ask-turn-q {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  background: var(--surface);
+  border: 1px solid var(--hair);
+  border-radius: var(--r-md);
+  font-size: var(--t-md);
+  font-weight: 500;
+  color: var(--ink);
+}
+.ask-turn-q .tq-tag {
+  font-family: var(--f-mono);
+  font-size: var(--t-micro);
+  text-transform: uppercase;
+  letter-spacing: var(--tr-label);
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+.ask-turn-a .ask-answer {
+  border-top: none;
+  padding-top: 0;
+}
+.ask-diagram {
+  margin: var(--s3) 0;
+  padding: var(--s3);
+  background: var(--surface);
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-md);
+  overflow-x: auto;
+}
+.ask-diagram svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+}
+
 /* ---------- picker (cards / guide) ---------- */
 .pick-head {
   display: flex;

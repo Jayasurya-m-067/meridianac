@@ -67,7 +67,8 @@ def handle(handler, parsed) -> bool:
             k = max(1, min(12, int(body.get("k") or 6)))
         except (TypeError, ValueError):
             k = 6
-        _json(handler, 200, ask.ask(question, k))
+        history = body.get("history") if isinstance(body.get("history"), list) else []
+        _json(handler, 200, ask.ask(question, k, history=history))
         return True
 
     if path == "/api/ask/flashcards":

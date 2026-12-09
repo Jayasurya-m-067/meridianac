@@ -1,18 +1,20 @@
 /* ============================================================
-   analytics.js — coverage, trend, heatmap. Honest about zeros.
+   analytics.js — coverage, trend, heatmap with real dates
    ============================================================ */
 
-import { QUEUE, ROADMAPS } from '../data.js';
+import { QUEUE } from '../data.js';
 import { html, ledger, pagehead, sechead, btn, on, fmtPct } from '../ui.js';
 import { toast } from '../chrome.js';
 import {
   fmtHMS,
+  todayISO,
   getAllDailyLog,
   getAllFocusLog,
   getAllTasksMap,
   getWeeklyTrend,
   getHeatmap84,
   getRevisionState,
+  getRoadmaps,
 } from '../store.js';
 
 function trendChart(points) {
@@ -43,17 +45,21 @@ function trendChart(points) {
   `;
 }
 
-function heatmap(levels) {
+function heatmap(cells) {
   const dayLabels = ['', 'M', '', 'W', '', 'F', ''];
-  const months = ['Dec', 'Jan', 'Feb', 'Mar'];
-  const activeCount = levels.filter((l) => l > 0).length;
+  const months = [];
+  for (let i = 0; i < cells.length; i += 21) {
+    const [y, m, d] = cells[i].date.split('-').map(Number);
+    months.push(new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short' }));
+  }
+  const activeCount = cells.filter((c) => c.level > 0).length;
   return html`
     <div class="heat">
       <div class="months">${months.map((m) => html`<span>${m}</span>`)}</div>
       <div class="body">
         <div class="daylabels">${dayLabels.map((d) => html`<span>${d}</span>`)}</div>
         <div class="grid">
-          ${levels.map((l, i) => html`<div class="cell" data-l="${l}" title="Day ${i + 1}"></div>`)}
+          ${cells.map((c) => html`<div class="cell" data-l="${c.level}" data-date="${c.date}" data-hours="${c.hours}" title="${c.date} · ${c.hours} h"></div>`)}
         </div>
       </div>
       <div class="scale">
@@ -77,14 +83,14 @@ export function render(root) {
   const revPct = rev.total ? ((rev.right / rev.total) * 100).toFixed(1) : '0.0';
 
   const aLedger = [
-    { k: 'Study days', v: String(activeDays), u: 'days', d: activeDays ? 'recorded' : 'starts 9 Dec' },
+    { k: 'Study days', v: String(activeDays), u: 'days', d: activeDays ? 'recorded' : 'No completed day yet' },
     { k: 'Recorded study', v: (studySec / 3600).toFixed(2), u: 'h', d: 'verified playback' },
     { k: 'Focus time', v: fmtHMS(focusSec), mono: true, d: 'independent timer' },
     { k: 'Tasks done', v: String(doneTasks), u: `/ ${allTasks.length}`, d: 'across planner' },
-    { k: 'Revision accuracy', v: revPct, u: '%', d: `${rev.cards.filter((c) => c.bucket === 'new').length} new · ${rev.total} reviews` },
+    { k: 'Revision accuracy', v: revPct, u: '%', d: `${rev.cards.filter((c) => !c.nextReviewDate && (c.bucket || 'new') === 'new').length} new · ${rev.total} reviews` },
   ];
 
-  const tracks = ROADMAPS.map((rm) => {
+  const tracks = getRoadmaps().map((rm) => {
     const vids = QUEUE.filter((v) => v.track.toLowerCase() === rm.id);
     const tSec = vids.reduce((s, v) => s + (v.durSec || 0), 0);
     const wSec = vids.reduce((s, v) => s + (v.watchSec || 0), 0);
@@ -106,8 +112,8 @@ export function render(root) {
     <div class="page">
       ${pagehead(
         'Analytics',
-        'Where coverage actually sits, starting clean from tomorrow.',
-        html`${btn('Export CSV', { rank: 'ghost', icon: 'download' })}`
+        'Where coverage actually sits, across real daily logs.',
+        html`${btn('Export CSV', { rank: 'ghost', icon: 'download', data: 'data-export-analytics' })}`
       )}
 
       ${ledger(aLedger)}
@@ -149,21 +155,37 @@ export function render(root) {
           ${sechead('6-week trend', 'Study and focus, never merged')}
           ${trendChart(trend)}
           <p style="font-size:var(--t-xs);color:var(--faint);margin-top:var(--s3);line-height:1.6">
-            Starts from 9 Dec 2026. Each bar fills as you log real video playback and focus blocks.
+            Each bar fills as you log real video playback and focus blocks.
           </p>
         </section>
       </div>
 
       <section>
-        ${sechead('Activity', '12 weeks · combined study and focus')}
+        ${sechead('Activity', '84 days · combined study and focus')}
         ${heatmap(heat)}
       </section>
     </div>
   `);
 
+  on(root, 'click', '[data-export-analytics]', () => {
+    const lines = [
+      'Section,Name,Value,Detail',
+      ...tracks.map((t) => `Track,"${t.name}",${t.pct}%,"${t.done}/${t.total} (${t.ah}h/${t.th}h)"`),
+      ...trend.map((p) => `Week,"${p.label}",${p.study}h study,${p.focus}h focus`),
+      ...heat.filter((c) => Number(c.hours) > 0).map((c) => `Day,"${c.date}",${c.hours}h,level ${c.level}`),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `meridian-analytics-${todayISO()}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast('Downloaded analytics CSV', 'Analytics');
+  });
+
   on(root, 'click', '.heat .cell', (e, c) => {
     const l = Number(c.dataset.l);
     const words = ['No activity', 'Under 30 min', '30–60 min', '1–2 h', 'Over 2 h'];
-    toast(words[l] || words[0], 'Activity');
+    toast(`${c.dataset.date} · <b>${words[l] || words[0]}</b> (${c.dataset.hours} h)`, 'Activity');
   });
 }

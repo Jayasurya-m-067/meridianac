@@ -13,6 +13,9 @@ async function boot() {
   wireChrome();
   await initStore();
   startRouter();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
 }
 
 if (document.readyState === 'loading') {

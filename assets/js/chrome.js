@@ -2,8 +2,30 @@
    chrome.js — sidebar, topbar, theme, focus indicator, toast
    ============================================================ */
 
-import { NAV, USER, FOCUS } from './data.js';
+import { NAV, USER, FOCUS, QUEUE, ROADMAPS } from './data.js';
 import { html, raw, icon, esc, mount, qs, on, fmtClock } from './ui.js';
+
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+
+export function updateNavCounts(counts = {}) {
+  for (const [id, val] of Object.entries(counts)) {
+    const link = qs(`[data-nav="${id}"] .cnt`);
+    if (link) link.textContent = String(val);
+  }
+}
+
+export function updateFocusPill(stateName, elapsedSec = 0) {
+  const pillEl = qs('#focusPill');
+  if (!pillEl) return;
+  pillEl.className = `focuspill ${stateName}`;
+  pillEl.setAttribute('aria-label', `Focus timer, ${stateName}`);
+  const label = stateName === 'idle' ? 'Focus idle' : stateName === 'running' ? 'Focusing' : 'Paused (Resume)';
+  pillEl.innerHTML = String(html`
+    <span class="led" aria-hidden="true"></span>
+    <span>${label}</span>
+    ${stateName !== 'idle' ? html`<span class="tm">${fmtClock(elapsedSec)}</span>` : ''}
+  `);
+}
 
 /* ---------------- SIDEBAR ---------------- */
 export function renderRail() {
@@ -12,7 +34,7 @@ export function renderRail() {
   mount(rail, html`
     <div class="brand">
       <div class="mark" aria-hidden="true">M</div>
-      <div class="nm">Meridian<small>Strict focus</small></div>
+      <div class="nm">Meridian<small>Local study</small></div>
     </div>
 
     <nav aria-label="Main">
@@ -51,8 +73,9 @@ export function renderTopbar(crumb = []) {
 
     <div class="tsearch">
       ${icon('search', 13)}
-      <input type="search" placeholder="Search videos, notes…" aria-label="Search">
-      <span class="kbd">⌘K</span>
+      <input type="search" id="globalSearchInput" placeholder="Search lessons and notes" aria-label="Search lessons and notes" autocomplete="off">
+      <span class="kbd">${IS_MAC ? '⌘K' : 'Ctrl K'}</span>
+      <div class="tsearch-drop" id="globalSearchDrop" hidden></div>
     </div>
 
     <button class="focuspill ${focusState}" type="button" id="focusPill" aria-live="polite"
@@ -181,24 +204,204 @@ export function wireChrome() {
     }
   });
 
-  /* Global topbar search — Ctrl/Cmd+K focuses, Enter jumps to Study Queue */
+  /* Account chip menu */
+  on(document.body, 'click', '.usermenu', async () => {
+    const store = await import('./store.js');
+    const isDark = currentTheme() === 'dark';
+    const dlg = dialog({
+      title: 'This browser',
+      sub: 'Local study profile · stored in browser storage',
+      body: String(html`
+        <div style="display:grid;gap:var(--s2)">
+          <button class="btn btn-ghost" type="button" id="acctTheme">Switch to ${isDark ? 'light' : 'dark'} theme</button>
+          <button class="btn btn-ghost" type="button" id="acctBackup">Export backup (JSON)</button>
+          <button class="btn btn-ghost" type="button" id="acctSettings">Open settings</button>
+        </div>
+      `),
+      confirm: 'Done',
+    });
+    requestAnimationFrame(() => {
+      const el = dlg.el;
+      const bTheme = qs('#acctTheme', el);
+      const bBack = qs('#acctBackup', el);
+      const bSet = qs('#acctSettings', el);
+      if (bTheme) bTheme.addEventListener('click', () => {
+        applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+        dlg.close();
+      });
+      if (bBack) bBack.addEventListener('click', () => {
+        store.downloadBackupJSON();
+        dlg.close();
+      });
+      if (bSet) bSet.addEventListener('click', () => {
+        location.hash = '#/settings';
+        dlg.close();
+      });
+    });
+  });
+
+  /* Live topbar search + Command palette */
+  let activeIdx = -1;
+  let currentMatches = [];
+
+  async function runLiveSearch(q) {
+    const drop = qs('#globalSearchDrop');
+    if (!drop) return;
+    if (!q) {
+      drop.hidden = true;
+      drop.innerHTML = '';
+      currentMatches = [];
+      activeIdx = -1;
+      return;
+    }
+    const store = await import('./store.js');
+    const ql = q.toLowerCase();
+    const lessons = QUEUE.filter((v) => `${v.t} ${v.folder} ${v.track}`.toLowerCase().includes(ql)).slice(0, 5);
+    const notes = store.getNotes().filter((n) => `${n.title} ${(n.tags || []).join(' ')}`.toLowerCase().includes(ql)).slice(0, 4);
+    const topics = [];
+    for (const rm of store.getRoadmaps()) {
+      for (const ph of rm.phases) {
+        for (const t of ph.topics) {
+          if (t.toLowerCase().includes(ql)) topics.push({ title: t, rmId: rm.id, phase: ph.name });
+          if (topics.length >= 4) break;
+        }
+        if (topics.length >= 4) break;
+      }
+      if (topics.length >= 4) break;
+    }
+
+    currentMatches = [
+      ...lessons.map((v) => ({ kind: 'lesson', label: v.t, sub: `${v.track} · ${v.dur}`, item: v })),
+      ...notes.map((n) => ({ kind: 'note', label: n.title, sub: n.track || 'Note', item: n })),
+      ...topics.map((t) => ({ kind: 'topic', label: t.title, sub: t.phase, item: t })),
+    ];
+    activeIdx = currentMatches.length ? 0 : -1;
+
+    if (!currentMatches.length) {
+      drop.innerHTML = `<div style="padding:10px 8px;font-size:var(--t-sm);color:var(--muted)">No matches.</div>`;
+      drop.hidden = false;
+      return;
+    }
+
+    const renderGroup = (title, kind) => {
+      const list = currentMatches.map((m, idx) => ({ ...m, idx })).filter((m) => m.kind === kind);
+      if (!list.length) return '';
+      return `<div class="tsearch-grp">${title}</div>` + list.map((m) =>
+        `<button type="button" class="tsearch-item${m.idx === activeIdx ? ' on' : ''}" data-sidx="${m.idx}"><span>${esc(m.label)}</span><small>${esc(m.sub)}</small></button>`
+      ).join('');
+    };
+
+    drop.innerHTML = renderGroup('Lessons', 'lesson') + renderGroup('Notes', 'note') + renderGroup('Roadmap topics', 'topic');
+    drop.hidden = false;
+  }
+
+  async function activateMatch(m) {
+    const drop = qs('#globalSearchDrop');
+    const inp = qs('#globalSearchInput');
+    if (drop) drop.hidden = true;
+    if (inp) inp.blur();
+    if (!m) return;
+    const store = await import('./store.js');
+    if (m.kind === 'lesson') {
+      store.openVideoPlayer(m.item);
+    } else if (m.kind === 'note') {
+      sessionStorage.setItem('sm-open-note-id', String(m.item.id));
+      location.hash = '#/notes';
+    } else if (m.kind === 'topic') {
+      location.hash = '#/roadmaps';
+    }
+  }
+
+  function openCommandPalette() {
+    const allScreens = NAV.flatMap((g) => g.items);
+    const dlg = dialog({
+      title: 'Command palette',
+      sub: 'Jump to any screen.',
+      body: String(html`
+        <div class="formrow">
+          <input id="cpInput" placeholder="Type a screen name…" autofocus>
+        </div>
+        <div id="cpList" style="display:grid;gap:4px;max-height:260px;overflow:auto">
+          ${allScreens.map((s) => html`
+            <button type="button" class="tsearch-item" data-cp-go="${s.id}">
+              <span>${s.label}</span><small>#/${s.id}</small>
+            </button>
+          `)}
+        </div>
+      `),
+      confirm: 'Close',
+    });
+    requestAnimationFrame(() => {
+      const inp = qs('#cpInput', dlg.el);
+      const list = qs('#cpList', dlg.el);
+      if (inp && list) {
+        inp.addEventListener('input', () => {
+          const q = inp.value.trim().toLowerCase();
+          const filtered = allScreens.filter((s) => s.label.toLowerCase().includes(q) || s.id.includes(q));
+          list.innerHTML = filtered.length
+            ? filtered.map((s) => `<button type="button" class="tsearch-item" data-cp-go="${s.id}"><span>${esc(s.label)}</span><small>#/${s.id}</small></button>`).join('')
+            : `<div style="padding:8px;font-size:var(--t-sm);color:var(--muted)">No matches.</div>`;
+        });
+      }
+      dlg.el.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-cp-go]');
+        if (!b) return;
+        location.hash = `#/${b.dataset.cpGo}`;
+        dlg.close();
+      });
+    });
+  }
+
+  document.body.addEventListener('input', (e) => {
+    if (e.target.id === 'globalSearchInput') {
+      runLiveSearch(e.target.value.trim());
+    }
+  });
+
+  document.body.addEventListener('click', (e) => {
+    const item = e.target.closest('[data-sidx]');
+    if (item) {
+      activateMatch(currentMatches[Number(item.dataset.sidx)]);
+      return;
+    }
+    if (!e.target.closest('.tsearch')) {
+      const drop = qs('#globalSearchDrop');
+      if (drop) drop.hidden = true;
+    }
+  });
+
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      const inp = qs('.tsearch input');
-      if (inp) inp.focus();
-    }
-    if (e.key === 'Enter' && document.activeElement && document.activeElement.closest('.tsearch')) {
-      const q = document.activeElement.value.trim();
-      if (q) {
-        sessionStorage.setItem('sm-global-search', q);
-        location.hash = '#/queue';
-        window.dispatchEvent(new CustomEvent('sm:search', { detail: q }));
+      const inp = qs('#globalSearchInput');
+      if (document.activeElement === inp) {
+        openCommandPalette();
+      } else if (inp) {
+        inp.focus();
+        inp.select();
       }
+    } else if (e.shiftKey && e.key.toLowerCase() === 'k' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+      e.preventDefault();
+      openCommandPalette();
     }
-    if (e.key === 'Escape') {
-      const inp = document.activeElement;
-      if (inp && inp.closest('.tsearch')) inp.blur();
+    if (document.activeElement?.id === 'globalSearchInput') {
+      const drop = qs('#globalSearchDrop');
+      if (e.key === 'ArrowDown' && currentMatches.length) {
+        e.preventDefault();
+        activeIdx = (activeIdx + 1) % currentMatches.length;
+        drop?.querySelectorAll('.tsearch-item').forEach((el, i) => el.classList.toggle('on', i === activeIdx));
+      } else if (e.key === 'ArrowUp' && currentMatches.length) {
+        e.preventDefault();
+        activeIdx = (activeIdx - 1 + currentMatches.length) % currentMatches.length;
+        drop?.querySelectorAll('.tsearch-item').forEach((el, i) => el.classList.toggle('on', i === activeIdx));
+      } else if (e.key === 'Enter' && currentMatches.length && activeIdx >= 0) {
+        e.preventDefault();
+        activateMatch(currentMatches[activeIdx]);
+      } else if (e.key === 'Escape') {
+        const inp = qs('#globalSearchInput');
+        if (inp) { inp.value = ''; inp.blur(); }
+        if (drop) drop.hidden = true;
+      }
     }
   });
 }

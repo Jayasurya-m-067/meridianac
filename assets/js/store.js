@@ -9,6 +9,15 @@ import { dialog, toast } from './chrome.js';
 const LS_KEY = 'sm-state-v1';
 let localDirHandle = null;
 const blobUrlCache = new Map();
+let serverAvailable = false;
+
+export function hasLocalServer() {
+  return serverAvailable;
+}
+
+export function hasGrantedFolder() {
+  return !!localDirHandle;
+}
 
 export async function pickLocalMediaFolder() {
   if (!window.showDirectoryPicker) {
@@ -175,6 +184,7 @@ export async function initStore() {
   try {
     const res = await fetch('/api/state');
     if (res.ok) {
+      serverAvailable = true;
       const srv = await res.json();
       if (srv.progress && Object.keys(srv.progress).length) state.progress = srv.progress;
       if (srv.tasks && Object.keys(srv.tasks).length) state.tasks = srv.tasks;
@@ -218,6 +228,12 @@ export function saveTasks() {
 
 export function getDailyWatchedSec(dateStr) {
   return state.dailyLog[dateStr] || 0;
+}
+
+export function addDailyWatchedSec(dateStr, deltaSec) {
+  const cur = state.dailyLog[dateStr] || 0;
+  state.dailyLog[dateStr] = Math.max(0, cur + deltaSec);
+  scheduleServerSave();
 }
 
 export function getAllDailyLog() {
@@ -270,18 +286,80 @@ export function getWeeklyTrend() {
 }
 
 export function getHeatmap84() {
-  const [y, m, d] = START_DATE.split('-').map(Number);
-  const base = new Date(y, m - 1, d);
+  const today = new Date();
   const levels = [];
-  for (let i = 0; i < 84; i++) {
-    const dt = new Date(base);
-    dt.setDate(base.getDate() + i);
+  for (let i = 83; i >= 0; i--) {
+    const dt = new Date(today);
+    dt.setDate(today.getDate() - i);
     const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-    const totalMin = ((state.dailyLog[iso] || 0) + (state.focusLog[iso] || 0)) / 60;
+    const sec = (state.dailyLog[iso] || 0) + (state.focusLog[iso] || 0);
+    const totalMin = sec / 60;
     const lvl = totalMin >= 120 ? 4 : totalMin >= 60 ? 3 : totalMin >= 30 ? 2 : totalMin > 0 ? 1 : 0;
-    levels.push(lvl);
+    levels.push({ date: iso, level: lvl, hours: (sec / 3600).toFixed(2) });
   }
   return levels;
+}
+
+export function getRoadmaps() {
+  if (!Array.isArray(state.roadmaps)) {
+    state.roadmaps = ROADMAPS.map((r) => ({
+      ...r,
+      phases: r.phases.map((p) => ({ ...p, topics: [...p.topics] })),
+    }));
+  }
+  return state.roadmaps;
+}
+
+export function saveRoadmaps() {
+  scheduleServerSave();
+}
+
+export function downloadBackupJSON() {
+  const payload = JSON.stringify(state, null, 2);
+  const blob = new Blob([payload], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `meridian-backup-${todayISO()}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  if (serverAvailable) {
+    fetch('/api/backup', { method: 'POST' }).catch(() => {});
+  }
+  toast('Backup downloaded', 'Backup');
+}
+
+export function promptRestoreBackup() {
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = 'application/json,.json';
+  inp.addEventListener('change', async () => {
+    const file = inp.files && inp.files[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (typeof parsed !== 'object' || !parsed) throw new Error('Invalid backup');
+      dialog({
+        title: 'Restore backup?',
+        sub: `Replace current study data with ${file.name}?`,
+        body: '<p style="font-size:var(--t-sm);color:var(--muted)">Your current progress, tasks, notes, and revision history will be replaced.</p>',
+        confirm: 'Restore backup',
+        onConfirm: () => {
+          for (const k of ['progress', 'tasks', 'dailyLog', 'focusLog', 'focusSessions', 'revision', 'notes', 'settings', 'clips', 'roadmaps']) {
+            if (k in parsed) state[k] = parsed[k];
+          }
+          persistLocal();
+          if (serverAvailable) {
+            fetch('/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) }).catch(() => {});
+          }
+          toast('Backup restored — reloading…', 'Backup');
+          setTimeout(() => location.reload(), 400);
+        },
+      });
+    } catch (e) {
+      toast('Invalid JSON backup file', 'Backup');
+    }
+  });
+  inp.click();
 }
 
 export function getRevisionState() {
@@ -451,6 +529,7 @@ export function openVideoPlayer(video, { onProgress, onAddToPlan, seekSec } = {}
       <div style="display:flex;align-items:center;gap:var(--s2);margin-top:var(--s2)">
         <button class="btn btn-ghost btn-sm" type="button" id="smAddPlan">Add to today's plan</button>
         <button class="btn btn-quiet btn-sm" type="button" id="smMarkDone">Mark complete</button>
+        <button class="btn btn-quiet btn-sm" type="button" id="smTranscribeBtn">Transcribe</button>
         <select id="smSpeed" class="select" aria-label="Playback speed" style="margin-left:auto;height:28px;width:76px;font-size:var(--t-xs)">
           ${[1, 1.25, 1.5, 1.75, 2].map((r) => html`
             <option value="${r}" ${getPlaybackRate() === r ? 'selected' : ''}>${r}×</option>
@@ -487,6 +566,56 @@ export function openVideoPlayer(video, { onProgress, onAddToPlan, seekSec } = {}
     const tsSaveBtn = qs('#smTsSave');
     const clipBtn = qs('#smClipBtn');
     const clipsRow = qs('#smClipsRow');
+    const transBtn = qs('#smTranscribeBtn');
+
+    const attachSubtitleTrack = () => {
+      if (!vidEl || vidEl.querySelector('track')) return;
+      const trk = document.createElement('track');
+      trk.kind = 'subtitles';
+      trk.label = 'English';
+      trk.srclang = 'en';
+      trk.default = true;
+      trk.src = `/api/subtitle?rel=${encodeURIComponent(video.relPath)}`;
+      vidEl.appendChild(trk);
+      if (vidEl.textTracks && vidEl.textTracks[0]) vidEl.textTracks[0].mode = 'showing';
+    };
+
+    if (transBtn && video.relPath) {
+      const subUrl = `/api/subtitle?rel=${encodeURIComponent(video.relPath)}`;
+      fetch(subUrl).then((r) => {
+        if (r.ok) {
+          attachSubtitleTrack();
+          transBtn.textContent = 'Subtitles ready';
+          transBtn.disabled = true;
+        }
+      }).catch(() => {});
+
+      transBtn.addEventListener('click', async () => {
+        transBtn.disabled = true;
+        transBtn.textContent = 'Transcribing…';
+        try {
+          const res = await fetch('/api/transcribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ relPath: video.relPath }),
+          });
+          const data = await res.json();
+          if (res.ok && data.ok) {
+            attachSubtitleTrack();
+            transBtn.textContent = 'Subtitles ready';
+            toast(`Subtitles ready for <b>${video.t}</b>`, 'Subtitles');
+          } else {
+            transBtn.disabled = false;
+            transBtn.textContent = 'Transcribe';
+            toast(data.error || 'Transcription failed (requires local server.py)', 'Subtitles');
+          }
+        } catch (e) {
+          transBtn.disabled = false;
+          transBtn.textContent = 'Transcribe';
+          toast('Transcribe requires local server.py', 'Subtitles');
+        }
+      });
+    }
 
     const paintClips = () => {
       if (!clipsRow) return;

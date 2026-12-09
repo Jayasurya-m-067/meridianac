@@ -185,16 +185,63 @@
 /* Search — real input, not a fake box */
 .tsearch {
   margin-left: auto;
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 200px;
+  width: 220px;
   height: 30px;
   padding: 0 var(--s2);
   background: var(--surface);
   border: 1px solid var(--hair-strong);
   border-radius: var(--r-sm);
   transition: border-color var(--dur-fast) var(--ease), width var(--dur-base) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.tsearch-drop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 360px;
+  max-height: 360px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-2);
+  padding: 6px;
+  z-index: 60;
+}
+.tsearch-grp {
+  font-size: var(--t-micro);
+  font-weight: 600;
+  letter-spacing: var(--tr-label);
+  text-transform: uppercase;
+  color: var(--faint);
+  padding: 6px 8px 3px;
+}
+.tsearch-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--t-sm);
+  cursor: pointer;
+}
+.tsearch-item:hover, .tsearch-item.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.tsearch-item small {
+  color: var(--muted);
+  font-size: var(--t-xs);
+  flex-shrink: 0;
 }
 .tsearch:focus-within {
   width: 280px;

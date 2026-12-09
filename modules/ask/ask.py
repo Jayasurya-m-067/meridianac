@@ -345,16 +345,35 @@ def is_grounded(query: str, hits: list[tuple[Chunk, float]]) -> tuple[bool, floa
 # LLM call
 # --------------------------------------------------------------------------
 
-SYSTEM = """You answer questions using ONLY the numbered sources provided.
+SYSTEM = """You are Meridian, a clear and thorough study tutor. Answer questions grounded in the numbered sources provided.
 
-Rules, in order of importance:
-1. Every factual sentence must end with one or more source markers like [1] or [2][3].
-2. Use ONLY the numbers that appear in the sources. Never invent a number.
-3. If the sources do not contain the answer, reply exactly:
+Rules:
+1. Every factual sentence drawn from the sources must end with one or more source markers like [1] or [2][3].
+2. Use ONLY the source numbers that appear in the sources. Never invent a source number or a timestamp.
+3. If the sources do not contain the answer at all, reply exactly:
    NOT_FOUND: <one sentence on what is missing>
-4. Never use outside knowledge. Never guess a timestamp.
-5. Be concise: 2-5 sentences, or a short list. No preamble, no restating the question.
-6. If sources disagree, say so and cite both."""
+4. Give a well-explained, learner-friendly answer (not a 1-sentence stub): start with the direct answer, then explain **why/how it works**, include a concrete **example** (SQL, Python, Excel, or ML) if relevant, and when a visual flow, comparison, or structure helps, include an accurate `mermaid` diagram (using `flowchart TD` or `flowchart LR`, with quoted labels for special characters).
+5. If sources disagree, say so and cite both."""
+
+TUTOR_SYSTEM = """You are Meridian, a friendly, thorough study tutor for Data Analytics (DA) and Machine Learning (ML).
+
+Scope & Style:
+1. Respond warmly to greetings, thanks, or questions about how you can help.
+2. Explain any concept in Data Analytics, Machine Learning, Data Science, Statistics, Mathematics for ML/DA, SQL, Python/R for data, Excel, Power BI, Tableau, or data engineering thoroughly and clearly:
+   - Start with a clear intuition / summary.
+   - Break down how it works step by step.
+   - Include a practical example (SQL query, Python snippet, Excel formula, or real dataset example) when helpful.
+   - When a process, architecture, decision flow, or comparison is clearer visually (or when the user asks for a diagram), include an accurate ```mermaid diagram (`flowchart TD` or `flowchart LR`, quoting labels that contain parentheses or special characters). Never draw random or inaccurate nodes.
+3. Use recent conversation turns for follow-up questions (e.g., "explain more", "give an example", "draw a diagram").
+4. Restrict off-topic/unwanted requests: if the user asks about anything unrelated to studying, DA, or ML (for example: movies, sports, politics, gossip, unrelated tasks), reply with exactly:
+   OFF_TOPIC: I'm focused on your lessons, Data Analytics, and Machine Learning — try asking about SQL, statistics, Python, or ML concepts!"""
+
+_GREETING_RE = re.compile(
+    r"^(?:hi+|hello+|hey+|hii+|hola|namaste|good\s+(?:morning|afternoon|evening)|"
+    r"how\s+are\s+you|what'?s\s+up|sup|thanks?(?:\s+you)?|thank\s+you|"
+    r"who\s+are\s+you|what\s+can\s+you\s+do|help|bye|goodbye)[!?. ]*$",
+    re.I,
+)
 
 
 def _llm(messages: list[dict[str, str]], max_tokens: int = 700, temperature: float = 0.1) -> str:
@@ -437,14 +456,95 @@ def _local_answer(question: str, sources: list[Chunk]) -> str:
     return "\n".join(lines) if lines else f"{sources[0].text.strip()[:240]} [1]"
 
 
-def ask(question: str, k: int = TOP_K) -> dict[str, Any]:
+def _sanitize_history(history: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    if not history:
+        return out
+    for m in history[-6:]:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        content = str(m.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            out.append({"role": role, "content": content[:1200]})
+    return out
+
+
+def _tutor_fallback(
+    question: str,
+    hits: list[tuple[Chunk, float]],
+    history: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Friendly DA/ML tutor & off-topic guard when local chunks don't cover the query."""
+    if not LLM_KEY:
+        return None
+    msgs: list[dict[str, str]] = [{"role": "system", "content": TUTOR_SYSTEM}]
+    msgs.extend(_sanitize_history(history))
+    msgs.append({"role": "user", "content": question})
+    try:
+        reply = _llm(msgs, max_tokens=1100, temperature=0.3)
+    except RuntimeError:
+        return None
+
+    reply = (reply or "").strip()
+    if not reply:
+        return None
+    if reply.startswith("OFF_TOPIC:"):
+        reason = reply.replace("OFF_TOPIC:", "", 1).strip()
+        if not reason or reason.startswith("<"):
+            reason = "I'm focused on your lessons, Data Analytics, and Machine Learning — try asking about SQL, statistics, Python, or ML concepts!"
+        return {
+            "ok": True,
+            "answer": "",
+            "found": False,
+            "reason": reason,
+            "citations": [],
+            "sources": [],
+            "dropped": [],
+        }
+    return {
+        "ok": True,
+        "answer": reply,
+        "found": True,
+        "general": True,
+        "citations": [],
+        "sources": [c.cite() for c, _ in hits[:3]],
+        "dropped": [],
+    }
+
+
+def ask(question: str, k: int = TOP_K, history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     question = (question or "").strip()
     if not question:
         return {"ok": False, "error": "Ask a question first."}
 
+    if _GREETING_RE.match(question):
+        q_low = question.lower()
+        if any(w in q_low for w in ("thank", "bye")):
+            msg = "You're welcome! Whenever you're ready, ask me anything about Data Analytics, Machine Learning, or your lessons."
+        else:
+            msg = (
+                "Hi! I'm your Meridian study assistant. Ask me to explain any **Data Analytics** or **Machine Learning** "
+                "concept (like SQL, statistics, regression, or trees), ask for a **diagram**, or ask about anything in your indexed lessons and notes."
+            )
+        return {
+            "ok": True,
+            "answer": msg,
+            "found": True,
+            "general": True,
+            "citations": [],
+            "sources": [],
+            "dropped": [],
+        }
+
+    clean_hist = _sanitize_history(history)
     hits = retrieve(question, k)
     grounded, cov = is_grounded(question, hits)
+    # If this is a follow-up in an ongoing chat and retrieval didn't strongly match, let the tutor answer with chat context.
     if not grounded:
+        tutor = _tutor_fallback(question, hits, clean_hist)
+        if tutor is not None:
+            return tutor
         return {
             "ok": True,
             "answer": "",
@@ -467,14 +567,17 @@ def ask(question: str, k: int = TOP_K) -> dict[str, Any]:
     context = "\n\n".join(blocks)
 
     try:
-        raw = _llm([
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": f"SOURCES\n\n{context}\n\nQUESTION\n{question}"},
-        ])
+        msgs: list[dict[str, str]] = [{"role": "system", "content": SYSTEM}]
+        msgs.extend(clean_hist)
+        msgs.append({"role": "user", "content": f"SOURCES\n\n{context}\n\nQUESTION\n{question}"})
+        raw = _llm(msgs, max_tokens=1100, temperature=0.2)
     except RuntimeError:
         raw = _local_answer(question, sources)
 
     if raw.startswith("NOT_FOUND"):
+        tutor = _tutor_fallback(question, hits, clean_hist)
+        if tutor is not None:
+            return tutor
         return {
             "ok": True,
             "answer": "",
@@ -487,8 +590,11 @@ def ask(question: str, k: int = TOP_K) -> dict[str, Any]:
 
     clean, cites, dropped = validate(raw, sources)
 
-    # An answer with no surviving citation is not trustworthy — downgrade it.
+    # An answer with no surviving citation is not trustworthy — downgrade or use tutor.
     if not cites:
+        tutor = _tutor_fallback(question, hits, clean_hist)
+        if tutor is not None:
+            return tutor
         return {
             "ok": True,
             "answer": "",
@@ -534,11 +640,44 @@ def flashcards(path: str, count: int = 6) -> dict[str, Any]:
     stamped = [(_sec(m.group(1)), m.group(2)) for m in
                (_TS_LINE.match(l) for l in body.splitlines()) if m and m.group(2).strip()]
     if not stamped:
-        return {
-            "ok": False,
-            "error": "This lesson has no timestamped transcript yet.",
-            "hint": "Run modules/ask/ingest.py to add one, or paste a transcript into the lesson file.",
-        }
+        if not LLM_KEY:
+            return {
+                "ok": False,
+                "error": "This lesson has no timestamped transcript yet.",
+                "hint": "Add a transcript or configure MERIDIAN_LLM_KEY to generate topic flashcards.",
+            }
+        try:
+            raw = _llm([
+                {
+                    "role": "system",
+                    "content": (
+                        "You write spaced-repetition flashcards for a Data Analytics / Machine Learning lesson.\n"
+                        'Return ONLY a JSON array of objects: {"q": "question", "a": "clear concise answer"}.\n'
+                        "Write 6 high-value cards covering the core concepts, formulas/commands, and common pitfalls."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"LESSON TITLE: {note.get('title') or path}\n\nMETADATA:\n{body[:600]}\n\nWrite {count} cards.",
+                },
+            ], max_tokens=950, temperature=0.25)
+            cards = _parse_json_array(raw)
+        except RuntimeError:
+            cards = []
+        if not cards:
+            return {"ok": False, "error": "Could not generate cards for this lesson. Try again."}
+        out = [
+            {
+                "q": str(c.get("q") or "").strip(),
+                "a": str(c.get("a") or "").strip(),
+                "ts": "",
+                "ts_valid": False,
+                "lesson": note["title"],
+                "path": path,
+            }
+            for c in cards if isinstance(c, dict) and str(c.get("q") or "").strip() and str(c.get("a") or "").strip()
+        ]
+        return {"ok": True, "cards": out, "lesson": note["title"], "path": path}
 
     # Feed a spread of the transcript, not just the opening.
     step = max(1, len(stamped) // 24)
@@ -603,11 +742,22 @@ Rules:
 - No preamble, no closing remarks."""
 
 
+def _lesson_meta_summary(note: dict[str, Any]) -> str:
+    title = note.get("title") or note.get("slug", "")
+    body = note.get("body") or ""
+    meta_lines = [
+        line.strip() for line in body.splitlines()[:12]
+        if re.match(r"^\*\*(Track|Phase|Duration)\*\*", line.strip())
+    ]
+    return f"{title}" + (f" ({' · '.join(meta_lines)})" if meta_lines else "")
+
+
 def study_guide(paths: list[str], title: str = "Study guide") -> dict[str, Any]:
     if not paths:
         return {"ok": False, "error": "Select at least one lesson."}
 
     sources: list[Chunk] = []
+    topic_lessons: list[str] = []
     for p in paths[:12]:
         note = vault.read_note(p)
         if not note:
@@ -616,8 +766,10 @@ def study_guide(paths: list[str], title: str = "Study guide") -> dict[str, Any]:
         # one representative chunk per lesson keeps the prompt inside budget
         if chunks:
             sources.append(chunks[0])
+        else:
+            topic_lessons.append(_lesson_meta_summary(note))
 
-    if not sources:
+    if not sources and not topic_lessons:
         return {"ok": False, "error": "None of those lessons could be read."}
 
     blocks = []
@@ -625,11 +777,47 @@ def study_guide(paths: list[str], title: str = "Study guide") -> dict[str, Any]:
         where = f"{c.lesson} @ {hms(c.start_sec)}" if c.kind == "lesson" else f"note: {c.lesson}"
         blocks.append(f"[{idx}] ({where})\n{c.text.strip()[:1200]}")
 
+    if topic_lessons and not sources:
+        if not LLM_KEY:
+            return {"ok": False, "error": "These lessons have no transcripts yet and no model key is configured."}
+        topic_block = "\n".join(f"- {t}" for t in topic_lessons)
+        try:
+            raw = _llm([
+                {
+                    "role": "system",
+                    "content": (
+                        "You write a thorough, structured Data Analytics / Machine Learning study guide for the selected lessons.\n"
+                        "Return Markdown only with sections:\n"
+                        "# <guide title>\n"
+                        "## What this covers\n"
+                        "## Key ideas (detailed bullet points with practical examples/formulas/commands)\n"
+                        "## Concept map (an accurate ```mermaid flowchart TD showing how the core ideas connect)\n"
+                        "## How it connects\n"
+                        "## Check yourself (5 practice questions, no answers)"
+                    ),
+                },
+                {"role": "user", "content": f"TITLE: {title}\n\nSELECTED LESSONS (transcripts not yet ingested — teach from the lesson topics):\n{topic_block}"},
+            ], max_tokens=1600, temperature=0.25)
+        except RuntimeError:
+            return {"ok": False, "error": "Could not reach the model to build a topic study guide."}
+        return {
+            "ok": True,
+            "markdown": raw.strip(),
+            "citations": [],
+            "sources": [],
+            "dropped": [],
+            "title": title,
+        }
+
+    topic_note = ""
+    if topic_lessons:
+        topic_note = "\n\nADDITIONAL SELECTED LESSONS (no transcript yet — cover their core concepts too without inventing [n] markers for them):\n" + "\n".join(f"- {t}" for t in topic_lessons)
+
     try:
         raw = _llm([
             {"role": "system", "content": GUIDE_SYSTEM},
-            {"role": "user", "content": f"TITLE: {title}\n\nSOURCES\n\n" + "\n\n".join(blocks)},
-        ], max_tokens=1400, temperature=0.2)
+            {"role": "user", "content": f"TITLE: {title}\n\nSOURCES\n\n" + "\n\n".join(blocks) + topic_note},
+        ], max_tokens=1600, temperature=0.2)
     except RuntimeError:
         bullets = "\n".join(
             f"- **{c.lesson}**: {c.text.strip().splitlines()[0][:180]} [{i}]"

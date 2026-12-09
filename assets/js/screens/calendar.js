@@ -203,6 +203,12 @@ function dayHTML() {
 }
 
 export function render(root) {
+  const jump = sessionStorage.getItem('sm-cal-date');
+  if (jump && /^\d{4}-\d{2}-\d{2}$/.test(jump)) {
+    sessionStorage.removeItem('sm-cal-date');
+    const [jy, jm, jd] = jump.split('-').map(Number);
+    state.year = jy; state.month = jm - 1; state.sel = jd;
+  }
   const dateStr = selectedISO();
   const schedCount = monthScheduledCount(state.year, state.month);
 

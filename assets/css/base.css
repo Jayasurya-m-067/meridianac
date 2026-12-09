@@ -158,3 +158,9 @@ h1, h2, h3, h4 { font-weight: 400; line-height: var(--lh-snug); }
 @media (max-width: 900px) {
   .page { padding: var(--s4) var(--s4) var(--s7); }
 }
+
+@media print {
+  .rail, .topbar, .toast, .skip-link { display: none !important; }
+  .app, .main, .view { display: block !important; overflow: visible !important; height: auto !important; }
+  body { background: #fff !important; color: #17181A !important; }
+}

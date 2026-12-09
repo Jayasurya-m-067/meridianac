@@ -1,27 +1,68 @@
 /* ============================================================
-   focus.js — the ring is the page. Everything else is secondary.
+   focus.js — drift-free, persisted focus timer + session log
    ============================================================ */
 
 import { FOCUS } from '../data.js';
 import { html, raw, icon, ledger, pagehead, sechead, btn, pill, on, qs, fmtClock, fmtHMS } from '../ui.js';
-import { toast } from '../chrome.js';
-import { getFocusSessions, recordFocusSession, getAllFocusLog, todayISO, getSettingsState, saveSettingsState } from '../store.js';
+import { toast, updateFocusPill } from '../chrome.js';
+import {
+  getFocusSessions,
+  recordFocusSession,
+  getAllFocusLog,
+  todayISO,
+  getSettingsState,
+  saveSettingsState,
+  hasLocalServer,
+} from '../store.js';
 
 const R = 116;
 const C = 2 * Math.PI * R;
+const TIMER_KEY = 'sm-focus-timer';
 
-/* Live state — a real drifting-free clock, not a fake display. */
-const live = {
-  state: FOCUS.state,       // 'idle' | 'running' | 'paused' | 'break'
-  elapsed: FOCUS.elapsed,
-  total: FOCUS.blockTotal,
-  breakTotal: 5 * 60,
-  breakElapsed: 0,
-  breaksUsed: FOCUS.breaksUsed || 0,
-  breakTarget: FOCUS.breakTarget || 3,
-  distractions: 0,
-  timer: null,
-};
+const live = (() => {
+  const base = {
+    state: FOCUS.state, // 'idle' | 'running' | 'paused' | 'break'
+    elapsed: FOCUS.elapsed,
+    total: 25 * 60, // 25m default
+    breakTotal: 5 * 60,
+    breakElapsed: 0,
+    breaksUsed: 0,
+    breakTarget: 3,
+    distractions: 0,
+    startedAt: null,
+    lastTickAt: null,
+    timer: null,
+  };
+  try {
+    const saved = JSON.parse(localStorage.getItem(TIMER_KEY) || 'null');
+    if (saved && typeof saved === 'object') {
+      Object.assign(base, saved, { timer: null });
+      if ((base.state === 'running' || base.state === 'break') && base.lastTickAt) {
+        const delta = Math.max(0, Math.floor((Date.now() - base.lastTickAt) / 1000));
+        if (base.state === 'running') base.elapsed = Math.min(base.total, base.elapsed + delta);
+        if (base.state === 'break') base.breakElapsed = Math.min(base.breakTotal, base.breakElapsed + delta);
+      }
+    }
+  } catch (e) { /* noop */ }
+  return base;
+})();
+
+function saveTimerState() {
+  try {
+    localStorage.setItem(TIMER_KEY, JSON.stringify({
+      state: live.state,
+      elapsed: live.elapsed,
+      total: live.total,
+      breakTotal: live.breakTotal,
+      breakElapsed: live.breakElapsed,
+      breaksUsed: live.breaksUsed,
+      breakTarget: live.breakTarget,
+      distractions: live.distractions,
+      startedAt: live.startedAt,
+      lastTickAt: Date.now(),
+    }));
+  } catch (e) { /* noop */ }
+}
 
 let visListenerAttached = false;
 
@@ -63,16 +104,24 @@ function getFocusLedger() {
   ];
 }
 
+function fmtNowStamp() {
+  const d = new Date();
+  return d.toLocaleDateString('en-US', { month: 'short', day: '2-digit' }) + ', ' +
+    d.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' });
+}
+
 export function render(root) {
   const blockMins = Math.round(live.total / 60);
   const breakMins = Math.round(live.breakTotal / 60);
+  const guardOn = !!getSettingsState().focusGuard;
+  const localSrv = hasLocalServer();
 
   root.innerHTML = String(html`
     <div class="page">
       ${pagehead(
         'Focus center',
         'A drift-free timer that runs independently of playback.',
-        html`${btn('Customise', { rank: 'ghost', icon: 'gear' })}`
+        html`${btn('Settings', { rank: 'ghost', icon: 'gear', data: 'data-go-settings' })}`
       )}
 
       ${ledger(getFocusLedger())}
@@ -86,7 +135,7 @@ export function render(root) {
             <p class="sub">
               ${live.state === 'paused'
                 ? 'Resume to continue this block, or adjust block & break lengths below.'
-                : 'Start a block and the timer holds across tab switches and app restarts.'}
+                : 'Start a block and the timer holds across tab switches and refreshes.'}
             </p>
           </div>
 
@@ -127,21 +176,25 @@ export function render(root) {
             </div>
           </div>
 
-          <div class="preset">
-            <span>Focus guard</span>
+          <div class="preset" style="flex-wrap:wrap">
+            <span>${localSrv ? 'Focus guard' : 'Tab guard'}</span>
             <button class="switch" type="button" role="switch" id="fGuardSwitch"
-                    aria-checked="${String(!!getSettingsState().focusGuard)}" aria-label="Strict focus guard"></button>
-            <div class="field" style="flex:1;min-width:160px;height:30px">
-              <input type="text" id="fBlockedApps" value="${getSettingsState().blockedApps || ''}"
-                     placeholder="Block .exe (e.g. chrome.exe, discord.exe, steam.exe)" aria-label="Blocked apps">
-            </div>
+                    aria-checked="${String(guardOn)}" aria-label="Tab guard"></button>
+            ${localSrv ? html`
+              <div class="field" style="flex:1;min-width:160px;height:30px">
+                <input type="text" id="fBlockedApps" value="${getSettingsState().blockedApps || ''}"
+                       placeholder="Block .exe (e.g. chrome.exe, discord.exe)" aria-label="Blocked apps">
+              </div>
+            ` : html`
+              <span style="font-size:var(--t-xs);color:var(--muted)">Counts switches away from this tab. Does not close other apps.</span>
+            `}
           </div>
         </div>
       </div>
 
       <section>
         ${sechead('Session log', 'Completed and interrupted blocks',
-          btn('Export', { rank: 'quiet', sm: true, icon: 'download' }))}
+          btn('Export', { rank: 'quiet', sm: true, icon: 'download', data: 'data-export-focus' }))}
         <div class="tblwrap">
           <table class="tbl">
             <thead>
@@ -151,6 +204,7 @@ export function render(root) {
                 <th scope="col" class="num">Duration</th>
                 <th scope="col">Roadmap</th>
                 <th scope="col">Task</th>
+                ${guardOn ? html`<th scope="col" class="num">Away</th>` : ''}
                 <th scope="col">Status</th>
               </tr>
             </thead>
@@ -164,6 +218,7 @@ export function render(root) {
                   <td class="num num">${s.dur}</td>
                   <td>${s.track === '—' ? '—' : s.track}</td>
                   <td>${s.task}</td>
+                  ${guardOn ? html`<td class="num">${s.away ?? 0}</td>` : ''}
                   <td>${pill(s.st)}</td>
                 </tr>
               `)}
@@ -213,10 +268,13 @@ export function render(root) {
         : live.state === 'paused'
           ? `Block paused at ${Math.floor(live.elapsed / 60)} minutes.`
           : 'Ready when you are.';
+
+    updateFocusPill(live.state, live.elapsed);
+    saveTimerState();
   }
 
   function runFocusGuard() {
-    if (!getSettingsState().focusGuard) return;
+    if (!localSrv || !getSettingsState().focusGuard) return;
     const apps = (getSettingsState().blockedApps || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (!apps.length) return;
     fetch('/api/focus-guard', {
@@ -237,7 +295,7 @@ export function render(root) {
         live.breakElapsed = 0;
         live.state = 'paused';
         paint();
-        toast('Break finished — ready to resume', 'Break');
+        toast('Break finished', 'Break');
       }
       return;
     }
@@ -248,19 +306,22 @@ export function render(root) {
     if (live.elapsed >= live.total) {
       clearInterval(live.timer);
       const sec = live.total;
-      const now = new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit' }) + ', ' +
-        new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' });
       recordFocusSession({
-        start: now,
-        end: now,
+        start: live.startedAt || fmtNowStamp(),
+        end: fmtNowStamp(),
         phase: 'focus',
         dur: fmtHMS(sec),
         st: 'completed',
         track: 'Study',
         task: 'Focus block',
+        away: live.distractions,
       }, sec);
       live.elapsed = 0;
+      live.distractions = 0;
+      live.breaksUsed = 0;
+      live.startedAt = null;
       live.state = 'idle';
+      saveTimerState();
       toast(`Block complete — <b>${fmtClock(sec)}</b> banked`, 'Focus');
       render(root);
     }
@@ -288,12 +349,29 @@ export function render(root) {
     if (!silent) toast(`Break length set to <b>${clamped} min</b>`, 'Break');
   }
 
+  on(root, 'click', '[data-go-settings]', () => { location.hash = '#/settings'; });
+
+  on(root, 'click', '[data-export-focus]', () => {
+    const rows = getFocusSessions();
+    const lines = ['Started,Phase,Duration,Roadmap,Task,Away,Status', ...rows.map((s) =>
+      `"${s.start}",${s.phase},${s.dur},"${s.track}","${s.task}",${s.away ?? 0},${s.st}`
+    )];
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `meridian-focus-${todayISO()}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast('Downloaded focus session CSV', 'Focus');
+  });
+
   on(root, 'click', '#fStart', () => {
     if (live.state === 'running') {
       live.state = 'paused';
       clearInterval(live.timer);
       toast('Timer paused', 'Focus');
     } else {
+      if (!live.startedAt) live.startedAt = fmtNowStamp();
       live.state = 'running';
       clearInterval(live.timer);
       live.timer = setInterval(tick, 1000);
@@ -307,26 +385,33 @@ export function render(root) {
     clearInterval(live.timer);
     if (live.elapsed >= 10) {
       const sec = live.elapsed;
-      const now = new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit' }) + ', ' +
-        new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' });
       recordFocusSession({
-        start: now,
-        end: now,
+        start: live.startedAt || fmtNowStamp(),
+        end: fmtNowStamp(),
         phase: 'focus',
         dur: fmtHMS(sec),
         st: 'interrupted',
         track: 'Study',
         task: 'Focus block',
+        away: live.distractions,
       }, sec);
     }
     live.elapsed = 0;
     live.breakElapsed = 0;
+    live.distractions = 0;
+    live.breaksUsed = 0;
+    live.startedAt = null;
     live.state = 'idle';
+    saveTimerState();
     toast('Timer reset to 0:00', 'Focus');
     render(root);
   });
 
   on(root, 'click', '#fBreak', () => {
+    if (live.breaksUsed >= live.breakTarget) {
+      toast('All 3 break credits used for this block', 'Break');
+      return;
+    }
     clearInterval(live.timer);
     live.breaksUsed += 1;
     live.breakElapsed = 0;
@@ -336,32 +421,19 @@ export function render(root) {
     toast(`Break started — <b>${Math.round(live.breakTotal / 60)}:00</b>`, 'Break');
   });
 
-  on(root, 'click', '[data-preset]', (e, t) => {
-    setBlockMinutes(Number(t.dataset.preset));
-  });
+  on(root, 'click', '[data-preset]', (e, t) => setBlockMinutes(Number(t.dataset.preset)));
+  on(root, 'click', '[data-break-preset]', (e, t) => setBreakMinutes(Number(t.dataset.breakPreset)));
 
-  on(root, 'click', '[data-break-preset]', (e, t) => {
-    setBreakMinutes(Number(t.dataset.breakPreset));
-  });
-
-  if (customBlockInp) {
-    customBlockInp.addEventListener('change', () => {
-      setBlockMinutes(Number(customBlockInp.value));
-    });
-  }
-
-  if (customBreakInp) {
-    customBreakInp.addEventListener('change', () => {
-      setBreakMinutes(Number(customBreakInp.value));
-    });
-  }
+  if (customBlockInp) customBlockInp.addEventListener('change', () => setBlockMinutes(Number(customBlockInp.value)));
+  if (customBreakInp) customBreakInp.addEventListener('change', () => setBreakMinutes(Number(customBreakInp.value)));
 
   on(root, 'click', '#fGuardSwitch', (e, b) => {
     const s = getSettingsState();
     s.focusGuard = !s.focusGuard;
     b.setAttribute('aria-checked', String(!!s.focusGuard));
     saveSettingsState();
-    toast(`Focus guard <b>${s.focusGuard ? 'on' : 'off'}</b>`, 'Focus');
+    toast(`${localSrv ? 'Focus guard' : 'Tab guard'} <b>${s.focusGuard ? 'on' : 'off'}</b>`, 'Focus');
+    render(root);
   });
 
   const blockedInp = qs('#fBlockedApps');
@@ -379,8 +451,9 @@ export function render(root) {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && live.state === 'running' && getSettingsState().focusGuard) {
         live.distractions += 1;
+        saveTimerState();
       } else if (!document.hidden && live.state === 'running' && getSettingsState().focusGuard && live.distractions > 0) {
-        toast(`Tab switch detected (${live.distractions} during this block)`, 'Focus guard');
+        toast(`Tab switch detected (${live.distractions} during this block)`, 'Tab guard');
       }
     });
   }

@@ -1,8 +1,8 @@
 /* ============================================================
-   overview.js — live syllabus progress, starting clean from tomorrow
+   overview.js — live syllabus progress
    ============================================================ */
 
-import { QUEUE, ROADMAPS } from '../data.js';
+import { QUEUE } from '../data.js';
 import { html, icon, ledger, pagehead, sechead, btn, on, fmtPct } from '../ui.js';
 import {
   todayISO,
@@ -10,10 +10,11 @@ import {
   getDailyWatchedSec,
   getAllDailyLog,
   getWeeklyTrend,
+  getRoadmaps,
   openVideoPlayer,
+  promptRestoreBackup,
 } from '../store.js';
 
-/* Small inline chart used only here — 6 points, sparkline height */
 function trendMini(points) {
   const max = Math.max(...points.map((p) => Math.max(p.study, p.focus)), 0.5);
   return html`
@@ -48,19 +49,20 @@ export function render(root) {
   const ovLedger = [
     { k: 'Videos completed', v: String(doneVids), u: `/ ${totalVids}`, d: `${syllabusPct}% of syllabus` },
     { k: 'Valid watched', v: (watchSec / 3600).toFixed(2), u: 'h', d: `of ${(totalSec / 3600).toFixed(2)} h indexed` },
-    { k: 'Studied today', v: fmtHMS(todaySec), mono: true, d: todayISO() },
+    { k: 'Studied today', v: fmtHMS(todaySec), mono: true, d: todaySec ? todayISO() : 'No study logged yet' },
     { k: 'In progress', v: String(QUEUE.filter((v) => v.st === 'progress').length), d: 'active lessons' },
-    { k: 'Study days', v: String(activeDays), u: 'days', d: activeDays ? 'recorded' : 'starts tomorrow' },
+    { k: 'Study days', v: String(activeDays), u: 'days', d: activeDays ? 'recorded' : 'No completed day yet' },
   ];
 
   const inProg = QUEUE.filter((v) => v.st === 'progress')
     .sort((a, b) => (b.lastWatched || 0) - (a.lastWatched || 0));
-  const contVid = inProg[0] || QUEUE[0];
+  const contVid = inProg[0] || QUEUE.find((v) => v.st !== 'done') || QUEUE[0];
+  const isResuming = inProg.length > 0;
   const remSec = Math.max(0, (contVid?.durSec || 0) - (contVid?.watchSec || 0));
   const remH = Math.floor(remSec / 3600);
   const remM = Math.floor((remSec % 3600) / 60);
 
-  const curriculum = ROADMAPS.map((rm) => {
+  const curriculum = getRoadmaps().map((rm) => {
     const vids = QUEUE.filter((v) => v.track.toLowerCase() === rm.id);
     const tSec = vids.reduce((s, v) => s + (v.durSec || 0), 0);
     const wSec = vids.reduce((s, v) => s + (v.watchSec || 0), 0);
@@ -78,26 +80,33 @@ export function render(root) {
   const recent = (inProg.length ? inProg : QUEUE.slice(0, 4)).slice(0, 4);
   const trend = getWeeklyTrend();
 
+  let pausedBlock = false;
+  try {
+    const ft = JSON.parse(localStorage.getItem('sm-focus-timer') || '{}');
+    pausedBlock = ft.state === 'paused' && ft.elapsed > 0;
+  } catch (e) { /* noop */ }
+
   root.innerHTML = String(html`
     <div class="page">
       ${pagehead(
         'Overview',
-        'Where the syllabus stands, and the one lesson to open next.',
+        watchSec === 0 ? 'No study logged yet. Open a lesson or start a focus block.' : 'Where the syllabus stands, and the one lesson to open next.',
         html`
-          ${btn('Study queue', { rank: 'ghost', icon: 'list', data: 'data-go="queue"' })}
-          ${btn('Start focus', { rank: 'primary', icon: 'play', data: 'data-go="focus"' })}
+          ${watchSec === 0 ? btn('Import backup', { rank: 'ghost', icon: 'upload', data: 'data-import-backup' }) : ''}
+          ${btn('Open study queue', { rank: 'ghost', icon: 'list', data: 'data-go="queue"' })}
+          ${btn(pausedBlock ? 'Resume focus' : 'Start focus', { rank: 'primary', icon: 'play', data: 'data-go="focus"' })}
         `
       )}
 
       ${ledger(ovLedger, { hero: true })}
 
       <div class="stack">
-        ${sechead('Continue learning', 'Picks up from the exact timestamp')}
+        ${sechead(isResuming ? 'Continue learning' : 'Start here', isResuming ? 'Picks up from the exact timestamp' : 'First lesson in your syllabus')}
         ${contVid ? html`
           <a class="s-continue" href="#/overview" data-continue="${contVid.id}">
             <div class="play" aria-hidden="true">${icon('play', 19)}</div>
             <div class="info">
-              <span class="ep">${contVid.n} · Lesson</span>
+              <span class="ep">${isResuming ? `${contVid.n} · Lesson` : 'Start here'}</span>
               <h3>${contVid.t}</h3>
               <div class="mt">
                 <span>${contVid.roadmap || contVid.track}</span><span class="dot"></span>
@@ -121,7 +130,7 @@ export function render(root) {
 
         <div class="split" style="margin-top:var(--s6)">
           <section>
-            ${sechead('Curriculum', 'Two tracks, side by side')}
+            ${sechead('Curriculum', 'Track progress')}
             <div class="curr">
               ${curriculum.map((t) => html`
                 <div class="track">
@@ -143,7 +152,7 @@ export function render(root) {
           </section>
 
           <section>
-            ${sechead('Last 6 weeks', 'Study vs. focus, kept separate')}
+            ${sechead('This week & 6-week trend', 'Study vs. focus, kept separate')}
             ${trendMini(trend)}
             <div class="chart-legend" style="padding-top:2px">
               <span class="k"><i class="study"></i>Study hours</span>
@@ -177,6 +186,7 @@ export function render(root) {
   `);
 
   on(root, 'click', '[data-go]', (e, t) => { location.hash = `#/${t.dataset.go}`; });
+  on(root, 'click', '[data-import-backup]', () => { promptRestoreBackup(); });
   on(root, 'click', '[data-continue]', (e, t) => {
     e.preventDefault();
     const vid = QUEUE.find((v) => String(v.id) === t.dataset.continue);

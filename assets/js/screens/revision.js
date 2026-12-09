@@ -3,7 +3,7 @@
    ============================================================ */
 
 import { html, raw, pagehead, sechead, btn, empty, on, qs } from '../ui.js';
-import { toast, dialog } from '../chrome.js';
+import { toast, dialog, updateNavCounts } from '../chrome.js';
 import { getRevisionState, saveRevisionState, todayISO } from '../store.js';
 
 const state = { bucket: 'new', idx: 0, picked: null, revealed: false, conf: null, selfRight: null };
@@ -256,6 +256,8 @@ export function render(root) {
     quiz.innerHTML = quizHTML(rev);
     buckets.innerHTML = bucketsHTML(rev);
     aside.innerHTML = asideHTML(rev);
+    const activeCount = cardsForBucket(rev, 'new').length + cardsForBucket(rev, 'due').length + cardsForBucket(rev, 'overdue').length;
+    updateNavCounts({ revision: activeCount });
   }
 
   function recordGrade(card, isRight) {
