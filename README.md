@@ -198,12 +198,12 @@ export const SUPABASE_STORAGE_ENDPOINT = '';
 ```
 
 Never put a service-role key in the site. Keep Row Level Security enabled, configure the
-Supabase Auth site's URL and allowed redirect URLs for the deployed domain. Users enter their email
-and receive a one-time verification/sign-in link; the first successful link creates their
-private account and opens their Library. Large files use chunked TUS uploads; interrupted
-uploads can be retried, but the same file must be selected again after a page reload. Study
-state is synced per account; account media stays in private Storage and is not included in
-JSON backups.
+Supabase Auth site's URL and allowed redirect URLs for the deployed domain, and keep email
+confirmation enabled. Users enter their email and receive a one-time verification/sign-in
+link; the first successful link creates their private account and opens their Library. Large
+files use chunked TUS uploads; interrupted uploads can be retried, but the same file must be
+selected again after a page reload. Study state is synced per account; account media stays in
+private Storage and is not included in JSON backups.
 
 ---
 
