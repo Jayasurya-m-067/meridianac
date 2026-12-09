@@ -6,9 +6,8 @@ import {
   getCloudUser,
   isCloudConfigured,
   listUserMedia,
-  signIn,
+  sendSignInLink,
   signOut,
-  signUp,
   uploadUserMedia,
 } from '../cloud.js';
 import {
@@ -78,7 +77,7 @@ function renderAuth(root, message = '') {
       ${!configured ? html`
         <section class="library-panel">
           <h2>Cloud storage needs setup</h2>
-          <p>Set the public Supabase URL and publishable key in <code>assets/js/cloud-config.js</code>, apply the workspace migration, and create the private <code>meridian-media</code> bucket.</p>
+          <p>Set the public Supabase URL and publishable key in <code>assets/js/cloud-config.js</code>, then apply the workspace migration. It creates the private <code>meridian-media</code> bucket.</p>
         </section>
       ` : initError ? html`
         <section class="library-panel">
@@ -89,18 +88,13 @@ function renderAuth(root, message = '') {
         <section class="library-panel library-auth">
           <div class="library-intro">
             <span class="library-eyebrow">PRIVATE WORKSPACE</span>
-            <h2>Your materials, under your account</h2>
-            <p>Sign in or create an account to upload and organize your own folders. Each account has a 12 GiB storage allowance.</p>
+            <h2>Your library, under your email</h2>
+            <p>Enter an email you can open. We’ll send you a secure link. The first time, that link verifies your email and creates your private account; after that, it opens the same library automatically. Each account has a 12 GiB storage allowance.</p>
           </div>
           <form id="libraryAuthForm">
             <label for="libraryEmail">Email</label>
             <input id="libraryEmail" name="email" type="email" autocomplete="email" required>
-            <label for="libraryPassword">Password</label>
-            <input id="libraryPassword" name="password" type="password" minlength="8" autocomplete="current-password" required>
-            <div class="library-auth-actions">
-              <button class="btn btn-primary" type="submit" data-auth-mode="signin">Sign in</button>
-              <button class="btn btn-ghost" type="submit" data-auth-mode="signup">Create account</button>
-            </div>
+            <button class="btn btn-primary" type="submit">Email me a secure link</button>
             <p class="library-feedback" id="libraryAuthMessage" role="status">${message}</p>
           </form>
         </section>
@@ -111,29 +105,23 @@ function renderAuth(root, message = '') {
   if (!form) return;
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const submitter = event.submitter;
-    const mode = submitter?.dataset.authMode || 'signin';
     const email = String(new FormData(form).get('email') || '').trim();
-    const password = String(new FormData(form).get('password') || '');
     const feedback = root.querySelector('#libraryAuthMessage');
-    form.querySelectorAll('button').forEach((button) => { button.disabled = true; });
+    const button = form.querySelector('button[type="submit"]');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Sending link…';
+    }
     if (feedback) feedback.textContent = '';
     try {
-      if (mode === 'signup') {
-        const result = await signUp(email, password);
-        if (!result.session) {
-          if (feedback) feedback.textContent = 'Check your email to confirm the new account, then sign in.';
-        } else {
-          location.reload();
-        }
-      } else {
-        await signIn(email, password);
-        location.reload();
-      }
+      await sendSignInLink(email);
+      if (feedback) feedback.textContent = `A secure link was sent to ${email}. Open it in this browser to verify your email and open your library.`;
+      if (button) button.textContent = 'Send another link';
     } catch (error) {
-      if (feedback) feedback.textContent = error.message || 'Authentication failed.';
-      form.querySelectorAll('button').forEach((button) => { button.disabled = false; });
+      if (feedback) feedback.textContent = error.message || 'Could not send the sign-in link.';
+      if (button) button.textContent = 'Try again';
     }
+    if (button) button.disabled = false;
   });
 }
 

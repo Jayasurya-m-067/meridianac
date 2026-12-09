@@ -67,20 +67,16 @@ export async function initializeCloud() {
   }
 }
 
-export async function signIn(email, password) {
+export async function sendSignInLink(email) {
   if (!client) throw new Error('Supabase is not configured.');
-  const { data, error } = await client.auth.signInWithPassword({ email, password });
+  const { error } = await client.auth.signInWithOtp({
+    email: String(email || '').trim(),
+    options: {
+      emailRedirectTo: window.location.origin,
+      shouldCreateUser: true,
+    },
+  });
   if (error) throw error;
-  currentUser = data.user;
-  return data.user;
-}
-
-export async function signUp(email, password) {
-  if (!client) throw new Error('Supabase is not configured.');
-  const { data, error } = await client.auth.signUp({ email, password });
-  if (error) throw error;
-  currentUser = data.session?.user || null;
-  return { user: data.user, session: data.session };
 }
 
 export async function signOut() {
