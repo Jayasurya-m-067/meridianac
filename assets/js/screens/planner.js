@@ -344,7 +344,7 @@ export function render(root) {
       sub: `Pinned to ${formatDayHeading(selectedDate)}.`,
       body: String(html`
         <div class="formrow">
-          <label for="nvfilter">Filter videos (M:\projecto1)</label>
+          <label for="nvfilter">Filter lessons</label>
           <input id="nvfilter" placeholder="Type to filter ${QUEUE.length} videos…">
         </div>
         <div class="formrow">

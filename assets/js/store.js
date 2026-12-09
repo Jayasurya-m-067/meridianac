@@ -205,6 +205,8 @@ export async function initStore() {
   } catch (e) { /* static mode */ }
 
   hydrateVideos();
+  const nc = document.querySelector('[data-nav="notes"] .cnt');
+  if (nc) nc.textContent = String((state.notes || []).length);
   return false;
 }
 
@@ -400,7 +402,7 @@ export function saveRoadmaps() {
 }
 
 export function downloadBackupJSON() {
-  const payload = JSON.stringify(state, null, 2);
+  const payload = JSON.stringify({ ...state, askKeyPresent: getAskKeyStatus().valid }, null, 2);
   const blob = new Blob([payload], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -480,6 +482,8 @@ export function getNotes() {
 }
 
 export function saveNotes() {
+  const nc = document.querySelector('[data-nav="notes"] .cnt');
+  if (nc) nc.textContent = String((state.notes || []).length);
   scheduleServerSave();
 }
 

@@ -288,8 +288,7 @@ export async function render(root) {
     if (!srvOk && !keyOk) {
       bannerEl.innerHTML = String(html`
         <div class="ask-note warn">
-          <div class="an-h">${icon('gear', 14)}<b>API key required to use Ask</b></div>
-          <p>Paste and verify your Gemini API key in Settings. Your key stays masked in this browser and is never visible to others.</p>
+          <div class="an-h">${icon('gear', 14)}<b>Add a Gemini API key in Settings to ask.</b></div>
           <p style="margin-top:var(--s2)"><button type="button" class="btn btn-primary btn-sm" data-open-settings>Open Settings</button></p>
         </div>
       `);

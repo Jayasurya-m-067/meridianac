@@ -6,8 +6,9 @@ import { QUEUE } from '../data.js';
 import { html, raw, icon, pagehead, btn, empty, on, qs } from '../ui.js';
 import { toast, dialog } from '../chrome.js';
 import { getNotes, saveNotes, getRevisionState, saveRevisionState, openVideoPlayer, extractCardsFromText } from '../store.js';
+import { exportVaultZip } from '../modules/vault/vault-client.js';
 
-const state = { sel: null, q: '', graph: false };
+const state = { sel: null, q: '', graph: false, kind: 'all', viewMode: 'read' };
 
 function parseTimestampSec(ts) {
   const parts = ts.replace(/^@/, '').split(':').map(Number);
@@ -35,6 +36,8 @@ function listHTML() {
   const notes = getNotes();
   if (state.sel === null && notes.length) state.sel = notes[0].id;
   const items = notes.filter((n) => {
+    if (state.kind === 'lessons' && !n.relPath && !(n.tags || []).includes('lesson')) return false;
+    if (state.kind === 'daily' && !(n.tags || []).includes('daily') && !/^Daily\b/i.test(n.title || '')) return false;
     if (!state.q) return true;
     const hay = `${n.title} ${n.excerpt} ${n.tags.join(' ')}`.toLowerCase();
     return hay.includes(state.q.toLowerCase());
@@ -66,6 +69,10 @@ function findBacklinks(note) {
   });
 }
 
+function noteText(n) {
+  return (n.body || []).map((b) => (typeof b === 'string' ? b : b.callout || b.quote || b.h || '')).join('\n\n');
+}
+
 function bodyHTML(n) {
   if (!n) {
     return String(empty('note', 'No note selected', 'Pick a note on the left, or start a new one.'));
@@ -80,6 +87,7 @@ function bodyHTML(n) {
 
   const backlinks = findBacklinks(n);
   const linkedVid = n.relPath ? QUEUE.find((v) => v.relPath === n.relPath) : null;
+  const rawBody = noteText(n);
 
   return String(html`
     <div class="hd">
@@ -89,24 +97,40 @@ function bodyHTML(n) {
         ${linkedVid ? html`<span>·</span><span style="color:var(--accent)">Video: ${linkedVid.t}</span>` : ''}
       </div>
       <h2>${n.title}</h2>
-      <div class="acts">
+      <div class="acts" style="flex-wrap:wrap">
+        <div class="seg" role="group" aria-label="Editor mode">
+          <button type="button" data-vmode="write" aria-pressed="${String(state.viewMode === 'write')}">Write</button>
+          <button type="button" data-vmode="split" aria-pressed="${String(state.viewMode === 'split')}">Split</button>
+          <button type="button" data-vmode="read" aria-pressed="${String(state.viewMode === 'read')}">Read</button>
+        </div>
         ${btn('Recall card', { rank: 'ghost', sm: true, icon: 'cards', data: `data-to-card="${n.id}"` })}
         ${btn('Delete', { rank: 'quiet', sm: true, icon: 'trash', data: `data-del-note="${n.id}"` })}
       </div>
     </div>
-    <div class="prose">
-      ${raw(blocks)}
-      ${backlinks.length ? html`
-        <div style="margin-top:var(--s6);padding-top:var(--s4);border-top:1px solid var(--hair)">
-          <div style="font-size:var(--t-xs);color:var(--muted);text-transform:uppercase;letter-spacing:var(--tr-label);margin-bottom:var(--s2)">Linked from</div>
-          <div style="display:flex;flex-wrap:wrap;gap:var(--s2)">
-            ${backlinks.map((b) => html`
-              <button class="btn btn-ghost btn-sm" type="button" data-note="${b.id}">${b.title}</button>
-            `)}
+    ${state.viewMode === 'write' ? html`
+      <div class="formrow" style="margin-top:var(--s3)">
+        <textarea id="noteInlineEdit" rows="16" style="width:100%;font-family:var(--f-mono);font-size:var(--t-sm);line-height:1.6">${rawBody}</textarea>
+      </div>
+    ` : state.viewMode === 'split' ? html`
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--s4);margin-top:var(--s3)">
+        <textarea id="noteInlineEdit" rows="16" style="width:100%;font-family:var(--f-mono);font-size:var(--t-sm);line-height:1.6">${rawBody}</textarea>
+        <div class="prose" id="noteSplitPreview">${raw(blocks)}</div>
+      </div>
+    ` : html`
+      <div class="prose">
+        ${raw(blocks)}
+        ${backlinks.length ? html`
+          <div style="margin-top:var(--s6);padding-top:var(--s4);border-top:1px solid var(--hair)">
+            <div style="font-size:var(--t-xs);color:var(--muted);text-transform:uppercase;letter-spacing:var(--tr-label);margin-bottom:var(--s2)">Linked from</div>
+            <div style="display:flex;flex-wrap:wrap;gap:var(--s2)">
+              ${backlinks.map((b) => html`
+                <button class="btn btn-ghost btn-sm" type="button" data-note="${b.id}">${b.title}</button>
+              `)}
+            </div>
           </div>
-        </div>
-      ` : ''}
-    </div>
+        ` : ''}
+      </div>
+    `}
   `);
 }
 
@@ -464,6 +488,8 @@ export function render(root) {
         'Notes',
         'Active-recall notes with [[backlinks]], @MM:SS video jumps, and 1-click card export.',
         html`
+          ${btn('Today', { rank: 'ghost', icon: 'calendar', data: 'data-today-note' })}
+          ${btn('Export .zip', { rank: 'ghost', icon: 'download', data: 'data-export-notes' })}
           ${btn('Graph', { rank: 'ghost', icon: 'tree', data: 'data-toggle-graph' })}
           ${btn('New note', { rank: 'primary', icon: 'plus', data: 'data-new' })}
         `
@@ -471,6 +497,11 @@ export function render(root) {
 
       <div class="notes-layout">
         <div class="notes-list">
+          <div class="seg" role="group" aria-label="Filter notes" style="margin-bottom:var(--s2);width:100%">
+            <button type="button" data-nkind="all" aria-pressed="${String(state.kind === 'all')}">All</button>
+            <button type="button" data-nkind="lessons" aria-pressed="${String(state.kind === 'lessons')}">Lessons</button>
+            <button type="button" data-nkind="daily" aria-pressed="${String(state.kind === 'daily')}">Daily</button>
+          </div>
           <div class="searchbar">
             <div class="field" style="width:100%">
               ${icon('search', 13)}
@@ -499,6 +530,46 @@ export function render(root) {
       });
     }
   }
+
+  on(root, 'click', '[data-nkind]', (e, b) => {
+    state.kind = b.dataset.nkind;
+    root.querySelectorAll('[data-nkind]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    list.innerHTML = listHTML();
+  });
+
+  on(root, 'click', '[data-vmode]', (e, b) => {
+    state.viewMode = b.dataset.vmode;
+    paint();
+  });
+
+  on(root, 'click', '[data-today-note]', () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const title = `Daily · ${today}`;
+    const notes = getNotes();
+    let existing = notes.find((n) => n.title === title);
+    if (!existing) {
+      existing = {
+        id: Date.now(),
+        title,
+        tags: ['daily'],
+        when: today,
+        track: 'Daily',
+        excerpt: `Study log for ${today}`,
+        body: [`# ${title}`, 'What did you study today?'],
+      };
+      notes.unshift(existing);
+      saveNotes();
+    }
+    state.sel = existing.id;
+    state.graph = false;
+    state.viewMode = 'write';
+    paint();
+  });
+
+  on(root, 'click', '[data-export-notes]', async () => {
+    await exportVaultZip();
+    toast('Notes exported as .zip', 'Export');
+  });
 
   on(root, 'click', '[data-toggle-graph]', () => {
     state.graph = !state.graph;
@@ -553,6 +624,18 @@ export function render(root) {
 
   let tmr = null;
   root.addEventListener('input', (e) => {
+    if (e.target.id === 'noteInlineEdit') {
+      const n = getNotes().find((x) => x.id === state.sel);
+      if (n) {
+        const lines = e.target.value.split(/\n+/).filter(Boolean);
+        n.body = lines;
+        n.excerpt = (lines[0] || '').slice(0, 120);
+        saveNotes();
+        const prev = qs('#noteSplitPreview');
+        if (prev) prev.innerHTML = lines.map((l) => `<p>${mdInline(l)}</p>`).join('');
+      }
+      return;
+    }
     if (e.target.id !== 'nSearch') return;
     clearTimeout(tmr);
     tmr = setTimeout(() => { state.q = e.target.value.trim(); list.innerHTML = listHTML(); }, 120);

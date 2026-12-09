@@ -18,6 +18,23 @@ let filterFrom = '2026-12-09';
 let filterTo = '2027-01-09';
 let reportType = 'daily'; // 'daily' | 'sessions' | 'coverage'
 
+function sessionIsoDate(s) {
+  if (!s) return '';
+  if (s.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(s.isoDate)) return s.isoDate;
+  if (s.date && /^\d{4}-\d{2}-\d{2}$/.test(s.date)) return s.date;
+  if (s.start && /^\d{4}-\d{2}-\d{2}/.test(s.start)) return s.start.slice(0, 10);
+  if (s.start) {
+    const parsed = new Date(s.start);
+    if (!Number.isNaN(parsed.getTime())) {
+      const y = parsed.getFullYear();
+      const m = String(parsed.getMonth() + 1).padStart(2, '0');
+      const d = String(parsed.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+  }
+  return '';
+}
+
 export function render(root) {
   const daily = getAllDailyLog();
   const focusLog = getAllFocusLog();
@@ -28,7 +45,7 @@ export function render(root) {
     .sort(([a], [b]) => b.localeCompare(a))
     .map(([date, sec]) => {
       const fSec = focusLog[date] || 0;
-      const sessCount = Math.max(1, sessions.filter((s) => s.start && s.start.includes(date.slice(5))).length);
+      const sessCount = sessions.filter((s) => sessionIsoDate(s) === date).length;
       return {
         date,
         time: fmtHMS(sec),

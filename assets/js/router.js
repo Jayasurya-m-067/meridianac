@@ -21,7 +21,6 @@ const ROUTES = {
   /* --- Meridian modules --- */
   board:     { mod: () => import('./modules/board/board.js'),      crumb: ['Board'], title: 'Board' },
   ask:       { mod: () => import('./modules/ask/ask-screen.js'),   crumb: ['Ask'],   title: 'Ask' },
-  vault:     { mod: () => import('./modules/vault/notes-vault.js'), crumb: ['Vault'], title: 'Vault' },
 };
 
 const DEFAULT = 'overview';
@@ -29,6 +28,7 @@ let current = null;
 
 function parse() {
   const raw = (location.hash || '').replace(/^#\/?/, '').split('?')[0];
+  if (raw === 'vault') return 'notes';
   return ROUTES[raw] ? raw : DEFAULT;
 }
 

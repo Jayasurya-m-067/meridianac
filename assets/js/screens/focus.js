@@ -307,6 +307,7 @@ export function render(root) {
       clearInterval(live.timer);
       const sec = live.total;
       recordFocusSession({
+        isoDate: new Date().toISOString().slice(0, 10),
         start: live.startedAt || fmtNowStamp(),
         end: fmtNowStamp(),
         phase: 'focus',
@@ -386,6 +387,7 @@ export function render(root) {
     if (live.elapsed >= 10) {
       const sec = live.elapsed;
       recordFocusSession({
+        isoDate: new Date().toISOString().slice(0, 10),
         start: live.startedAt || fmtNowStamp(),
         end: fmtNowStamp(),
         phase: 'focus',

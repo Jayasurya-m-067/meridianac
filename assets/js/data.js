@@ -22,8 +22,7 @@ export const NAV = [
     items: [
       { id: 'planner', label: 'Planner', icon: 'calendar' },
       { id: 'focus', label: 'Focus Center', icon: 'timer' },
-      { id: 'notes', label: 'Notes', icon: 'note', count: String(5 + GENERATED_NOTES.length) },
-      { id: 'vault', label: 'Vault', icon: 'note' },
+      { id: 'notes', label: 'Notes', icon: 'note', count: String(GENERATED_NOTES.length) },
       { id: 'revision', label: 'Revision', icon: 'cards', count: String(GENERATED_REVISION_CARDS.length) },
       { id: 'ask', label: 'Ask', icon: 'spark' },
     ],

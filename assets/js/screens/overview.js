@@ -101,9 +101,9 @@ export function render(root) {
       ${ledger(ovLedger, { hero: true })}
 
       <div class="stack">
-        ${sechead(isResuming ? 'Continue learning' : 'Start here', isResuming ? 'Picks up from the exact timestamp' : 'First lesson in your syllabus')}
         ${contVid ? html`
-          <a class="s-continue" href="#/overview" data-continue="${contVid.id}">
+          ${sechead(isResuming ? 'Continue learning' : 'Start here', isResuming ? 'Picks up from the exact timestamp' : 'First lesson in your syllabus')}
+          <a class="s-continue" href="#/queue?lesson=${contVid.id}" data-continue="${contVid.id}">
             <div class="play" aria-hidden="true">${icon('play', 19)}</div>
             <div class="info">
               <span class="ep">${isResuming ? `${contVid.n} · Lesson` : 'Start here'}</span>

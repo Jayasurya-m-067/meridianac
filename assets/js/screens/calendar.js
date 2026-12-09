@@ -333,7 +333,7 @@ export function render(root) {
           <input id="calFilter" placeholder="Type to filter ${QUEUE.length} videos…">
         </div>
         <div class="formrow">
-          <label for="calVid">Video from M:\\projecto1</label>
+          <label for="calVid">Lesson</label>
           <select id="calVid">
             <option value="">— Custom task only —</option>
             ${html`${QUEUE.slice(0, 150).map((v) => html`<option value="${v.id}">[${v.track}] ${v.n} · ${v.t} (${v.dur})</option>`)}`}
